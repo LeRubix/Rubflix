@@ -10,11 +10,6 @@
 
 @layer base {
   body {
-    background-color: var(--color-netflix-black);
-    background-image: var(--theme-wallpaper, none);
-    background-size: cover;
-    background-position: center;
-    background-attachment: fixed;
     color: var(--color-netflix-light);
     overflow-x: hidden;
   }
@@ -51,12 +46,15 @@
   }
 }
 
-/* Pseudo-element for dark overlay on top of wallpaper */
-html:not(.playing) body::before {
+/* Custom wallpaper, dimmed by the darkness setting. Painted as one fixed layer
+   behind the page (html supplies the solid fallback colour). */
+html.has-wallpaper:not(.playing) body::before {
   content: "";
   position: fixed;
   inset: 0;
-  background: rgba(20, 20, 20, var(--theme-overlay-opacity, 0));
+  background:
+    linear-gradient(rgba(20, 20, 20, var(--theme-overlay-opacity, 0.5)), rgba(20, 20, 20, var(--theme-overlay-opacity, 0.5))),
+    var(--theme-wallpaper) center / cover no-repeat;
   z-index: -1;
   pointer-events: none;
 }

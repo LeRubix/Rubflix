@@ -47,7 +47,6 @@ const DEFAULT_SETTINGS: Settings = {
   animeFolders: [],
   skipProfilePicker: false,
   defaultProfileId: null,
-  compactLibraryButton: false,
   autoSyncLibrary: true,
   customTmdbApiKey: '',
   watchedIndicatorMode: 'always' as const,
@@ -90,7 +89,6 @@ export function loadSettings(): Settings {
         animeFolders: parsed.animeFolders ?? [],
         skipProfilePicker: parsed.skipProfilePicker ?? false,
         defaultProfileId: parsed.defaultProfileId ?? null,
-        compactLibraryButton: parsed.compactLibraryButton ?? DEFAULT_SETTINGS.compactLibraryButton,
         autoSyncLibrary: parsed.autoSyncLibrary ?? DEFAULT_SETTINGS.autoSyncLibrary,
         customTmdbApiKey: parsed.customTmdbApiKey ?? '',
         watchedIndicatorMode:

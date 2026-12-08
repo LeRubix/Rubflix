@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Filter, Clock, Eye, Calendar, Tag, Film, Clapperboard } from 'lucide-react';
 import { ThemedSelect } from './ThemedSelect';
 import {
@@ -53,11 +53,31 @@ export function SearchFilterSidebar({
   const [expanded, setExpanded] = useState(false);
   const activeCount = countActiveFilters(filters);
 
-  const toggleGenre = (genre: string) => {
-    const next = filters.genres.includes(genre)
-      ? filters.genres.filter((g) => g !== genre)
-      : [...filters.genres, genre];
-    onChange({ ...filters, genres: next });
+  type GenreState = 'none' | 'include' | 'exclude';
+  const genreState = (genre: string): GenreState =>
+    filters.excludedGenres.includes(genre) ? 'exclude' : filters.genres.includes(genre) ? 'include' : 'none';
+  const setGenreState = (genre: string, state: GenreState) => {
+    const genresList = filters.genres.filter((g) => g !== genre);
+    const excludedList = filters.excludedGenres.filter((g) => g !== genre);
+    if (state === 'include') genresList.push(genre);
+    if (state === 'exclude') excludedList.push(genre);
+    onChange({ ...filters, genres: genresList, excludedGenres: excludedList });
+  };
+  /** State before the first click of a double-click, so the double-click can undo that click. */
+  const beforeClick = useRef<{ genre: string; state: GenreState } | null>(null);
+
+  // Click: include / un-include (or clear an exclusion). Double-click: exclude,
+  // or clear it if it was already excluded. Extra clicks in a fast run (detail
+  // 2, 3...) are ignored so quick toggling can't scramble the state.
+  const clickGenre = (genre: string, detail: number) => {
+    if (detail > 1) return;
+    const state = genreState(genre);
+    beforeClick.current = { genre, state };
+    setGenreState(genre, state === 'none' ? 'include' : 'none');
+  };
+  const doubleClickGenre = (genre: string) => {
+    const prev = beforeClick.current?.genre === genre ? beforeClick.current.state : genreState(genre);
+    setGenreState(genre, prev === 'exclude' ? 'none' : 'exclude');
   };
 
   const resetFilters = () => onChange(DEFAULT_CATALOG_FILTERS);
@@ -153,24 +173,30 @@ export function SearchFilterSidebar({
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide flex items-center gap-1.5 mb-2">
+          <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide flex items-center gap-1.5 mb-1">
             <Tag className="w-3.5 h-3.5" /> Genre
           </label>
+          <p className="text-[10px] text-gray-600 mb-2">Click to include · double-click to exclude</p>
           {genres.length === 0 ? (
             <p className="text-xs text-gray-600 italic">No genres in library</p>
           ) : (
             <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
               {genres.map((genre) => {
                 const selected = filters.genres.includes(genre);
+                const excluded = filters.excludedGenres.includes(genre);
                 return (
                   <button
                     key={genre}
                     type="button"
-                    onClick={() => toggleGenre(genre)}
-                    className={`text-xs px-2 py-1 rounded-full border transition ${
-                      selected
-                        ? 'bg-accent border-accent text-white'
-                        : 'border-gray-600 text-gray-400 hover:border-gray-400 hover:text-white'
+                    onClick={(e) => clickGenre(genre, e.detail)}
+                    onDoubleClick={() => doubleClickGenre(genre)}
+                    title={excluded ? 'Excluded · click to clear' : 'Double-click to exclude'}
+                    className={`text-xs px-2 py-1 rounded-full border transition select-none ${
+                      excluded
+                        ? 'border-red-500/80 bg-red-500/15 text-red-300 line-through'
+                        : selected
+                          ? 'bg-accent border-accent text-white'
+                          : 'border-gray-600 text-gray-400 hover:border-gray-400 hover:text-white'
                     }`}
                   >
                     {genre}

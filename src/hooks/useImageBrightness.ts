@@ -2,16 +2,32 @@ import { useState, useEffect } from 'react';
 
 export type BrightnessRegion = 'top' | 'bottom';
 
+type Brightness = 'light' | 'dark';
+/** src+region -> result. Sampling decodes the image and reads canvas pixels,
+ *  which made opening search (dozens of cards at once) janky every time. */
+const cache = new Map<string, Brightness>();
+const MAX_CACHE = 2000;
+function remember(key: string, value: Brightness) {
+  if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value as string);
+  cache.set(key, value);
+}
+
 /** Returns whether the sampled strip of an image is light (use dark text) or dark (use light text). */
 export function useImageBrightness(
   src: string | undefined,
   region: BrightnessRegion = 'bottom',
 ): 'light' | 'dark' {
-  const [brightness, setBrightness] = useState<'light' | 'dark'>('dark');
+  const key = src ? `${region}|${src}` : '';
+  const [brightness, setBrightness] = useState<Brightness>(() => cache.get(key) ?? 'dark');
 
   useEffect(() => {
     if (!src) {
       setBrightness('dark');
+      return;
+    }
+    const hit = cache.get(key);
+    if (hit) {
+      setBrightness(hit);
       return;
     }
 
@@ -43,8 +59,11 @@ export function useImageBrightness(
         for (let i = 0; i < data.length; i += 4) {
           total += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
         }
-        setBrightness(total / pixels > 140 ? 'light' : 'dark');
+        const result: Brightness = total / pixels > 140 ? 'light' : 'dark';
+        remember(key, result);
+        setBrightness(result);
       } catch {
+        remember(key, 'dark');
         setBrightness('dark');
       }
     };
@@ -58,7 +77,7 @@ export function useImageBrightness(
     return () => {
       cancelled = true;
     };
-  }, [src, region]);
+  }, [src, region, key]);
 
   return brightness;
 }

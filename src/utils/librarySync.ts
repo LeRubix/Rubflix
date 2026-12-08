@@ -14,27 +14,33 @@ export interface LibraryDiff {
 
 export async function scanAllFolders(settings: Pick<Settings, 'movieFolders' | 'tvFolders' | 'animeFolders'>) {
   const api = window.electronAPI;
-  const animeFolders = settings.animeFolders ?? [];
-  const [movieResults, tvResults, animeResults] = await Promise.all([
-    Promise.all(settings.movieFolders.map((f) => api.scanDirectory(f))),
-    Promise.all(settings.tvFolders.map((f) => api.scanDirectory(f))),
-    Promise.all(animeFolders.map((f) => api.scanDirectory(f))),
-  ]);
-
-  let basicFiles: LocalFile[] = [
-    ...movieResults.flat().map((f) => toBasicFile(f, 'movie')),
-    ...tvResults.flat().map((f) => toBasicFile(f, 'tv')),
-    ...animeResults.flat().map((f) => toBasicFile(f, 'anime')),
+  const roots: { folder: string; category: 'movie' | 'tv' | 'anime' }[] = [
+    ...settings.movieFolders.map((folder) => ({ folder, category: 'movie' as const })),
+    ...settings.tvFolders.map((folder) => ({ folder, category: 'tv' as const })),
+    ...(settings.animeFolders ?? []).map((folder) => ({ folder, category: 'anime' as const })),
   ];
-  basicFiles = await hydrateFilesFromCache(basicFiles);
+  const results = await Promise.all(roots.map((r) => api.scanDirectory(r.folder)));
 
-  const enrichQueue: { file: ScannedFile; category: 'movie' | 'tv' | 'anime' }[] = [
-    ...movieResults.flat().map((file) => ({ file, category: 'movie' as const })),
-    ...tvResults.flat().map((file) => ({ file, category: 'tv' as const })),
-    ...animeResults.flat().map((file) => ({ file, category: 'anime' as const })),
-  ];
+  /** Roots that couldn't be read (e.g. an unplugged drive): their titles aren't deleted. */
+  const offlineRoots: string[] = [];
+  const enrichQueue: { file: ScannedFile; category: 'movie' | 'tv' | 'anime' }[] = [];
+  results.forEach((files, i) => {
+    if (files === null) offlineRoots.push(roots[i].folder);
+    else for (const file of files) enrichQueue.push({ file, category: roots[i].category });
+  });
 
-  return { basicFiles, enrichQueue };
+  const basicFiles = await hydrateFilesFromCache(
+    enrichQueue.map(({ file, category }) => toBasicFile(file, category)),
+  );
+  return { basicFiles, enrichQueue, offlineRoots };
+}
+
+/** True when `filePath` lives inside one of `roots` (case-insensitive, either slash). */
+export function isUnderAnyRoot(filePath: string, roots: string[]): boolean {
+  if (roots.length === 0) return false;
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const target = norm(filePath);
+  return roots.some((root) => target.startsWith(`${norm(root)}/`));
 }
 
 export function diffLibrary(prev: LocalFile[], nextBasic: LocalFile[]): LibraryDiff {

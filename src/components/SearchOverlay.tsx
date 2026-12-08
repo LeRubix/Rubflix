@@ -1,10 +1,14 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue, startTransition } from 'react';
 import { Search, Shuffle, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { VideoCard, getVideoWatched, type LocalFile } from './NetflixUI';
 import { cardProgress } from '../utils/grouping';
 import type { Settings } from './SettingsModal';
 import { SearchFilterSidebar } from './SearchFilterSidebar';
+import { SortControl } from './SortControl';
+import { sortVideos, type SearchSortField, type SortState } from '../utils/sorting';
+
+const SEARCH_SORT_FIELDS: SearchSortField[] = ['relevance', 'title', 'year', 'added', 'length', 'size'];
 import {
   applyCatalogFilters,
   collectGenres,
@@ -13,6 +17,15 @@ import {
   type CatalogFilters,
   type MediaTypeFilter,
 } from '../utils/catalogFilters';
+
+/** Best match: title starts with the query, then title contains it, then anything else. */
+function relevanceRank(file: LocalFile, q: string): number {
+  const title = (file.meta?.title || file.name).toLowerCase();
+  if (title === q) return 0;
+  if (title.startsWith(q)) return 1;
+  if (title.includes(q)) return 2;
+  return 3;
+}
 
 function getSearchText(file: LocalFile): string {
   const episodeText = file.folderFiles
@@ -41,6 +54,7 @@ export function SearchOverlay({
   activeProfileId,
   watchedIndicatorMode = 'always',
   initialMediaType = 'all',
+  modalOpen = false,
 }: {
   files: LocalFile[];
   onClose: () => void;
@@ -51,20 +65,25 @@ export function SearchOverlay({
   watchedIndicatorMode?: Settings['watchedIndicatorMode'];
   /** Match Movies / TV tab when opening search so the grid and Play random stay in sync. */
   initialMediaType?: MediaTypeFilter;
+  /** An info modal is open on top: Escape closes that first, not the search. */
+  modalOpen?: boolean;
 }) {
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<SortState<SearchSortField>>({ field: 'relevance', dir: 'desc' });
   const [filters, setFilters] = useState<CatalogFilters>(() => ({
     ...DEFAULT_CATALOG_FILTERS,
     mediaType: initialMediaType,
   }));
   const inputRef = useRef<HTMLInputElement>(null);
+  const modalOpenRef = useRef(modalOpen);
+  modalOpenRef.current = modalOpen;
 
   useEffect(() => {
     inputRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       // The player shares this window; its Escape shouldn't close library overlays.
       if (document.documentElement.classList.contains('playing')) return;
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !modalOpenRef.current) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => {
@@ -73,14 +92,55 @@ export function SearchOverlay({
   }, [onClose]);
 
   const availableGenres = useMemo(() => collectGenres(files), [files]);
+  /** Built once per library change instead of for every file on every keystroke. */
+  const searchTexts = useMemo(() => new Map(files.map((f) => [f.path, getSearchText(f)])), [files]);
+
+  // The grid follows the input/filters a beat behind, so typing and clicking
+  // filters stay responsive while the results re-render.
+  const deferredQuery = useDeferredValue(query);
+  const deferredFilters = useDeferredValue(filters);
+  const deferredSort = useDeferredValue(sort);
 
   /** Same list rendered in the grid (search text + sidebar filters). */
   const displayedVideos = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    let list = q ? files.filter((f) => getSearchText(f).includes(q)) : files;
-    list = applyCatalogFilters(list, filters, progresses, activeProfileId);
-    return list;
-  }, [files, query, filters, progresses, activeProfileId]);
+    const q = deferredQuery.trim().toLowerCase();
+    let list = q ? files.filter((f) => (searchTexts.get(f.path) ?? '').includes(q)) : files;
+    list = applyCatalogFilters(list, deferredFilters, progresses, activeProfileId);
+    if (deferredSort.field !== 'relevance') return sortVideos(list, deferredSort.field, deferredSort.dir);
+    if (!q) return list;
+    return list
+      .map((f, i) => ({ f, i, r: relevanceRank(f, q) }))
+      .sort((a, b) => a.r - b.r || a.i - b.i)
+      .map((x) => x.f);
+  }, [files, searchTexts, deferredQuery, deferredFilters, progresses, activeProfileId, deferredSort]);
+
+  // Mount the first rows with the opening animation; the rest render right after
+  // as interruptible work so the fade-in doesn't stutter.
+  const [renderAll, setRenderAll] = useState(false);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => startTransition(() => setRenderAll(true)));
+    return () => cancelAnimationFrame(id);
+  }, []);
+  const visibleVideos = useMemo(() => {
+    const list = renderAll ? displayedVideos : displayedVideos.slice(0, 12);
+    // Key by path so filtering/sorting moves cards instead of remounting them
+    // (overlapping library folders can list a file twice, hence the counter).
+    const seen = new Map<string, number>();
+    return list.map((video) => {
+      const n = seen.get(video.path) ?? 0;
+      seen.set(video.path, n + 1);
+      return { video, key: n ? `${video.path}#${n}` : video.path };
+    });
+  }, [displayedVideos, renderAll]);
+
+  // Stable card callbacks so memoized cards don't all re-render on every change.
+  const handlersRef = useRef({ onClose, onPlay, onInfo });
+  handlersRef.current = { onClose, onPlay, onInfo };
+  const playCard = useCallback((v: LocalFile) => {
+    handlersRef.current.onClose();
+    handlersRef.current.onPlay(v);
+  }, []);
+  const infoCard = useCallback((v: LocalFile) => handlersRef.current.onInfo(v), []);
 
   const playRandom = () => {
     if (displayedVideos.length === 0) return;
@@ -157,7 +217,8 @@ export function SearchOverlay({
                 </p>
               ) : (
                 <>
-                <p className="text-sm text-gray-400 font-medium pt-12 pb-1 tracking-wide">
+                <div className="flex items-end justify-between gap-4 pt-12 pb-1">
+                <p className="text-sm text-gray-400 font-medium tracking-wide">
                   {query.trim() ? (
                     <>
                       <span className="text-gray-300">{displayedVideos.length}</span>
@@ -170,14 +231,16 @@ export function SearchOverlay({
                     </>
                   )}
                 </p>
+                <SortControl fields={SEARCH_SORT_FIELDS} value={sort} onChange={setSort} className="shrink-0" />
+                </div>
                 <div className="pt-32 pl-4 pr-6 pb-12 overflow-visible">
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-20 overflow-visible">
-                  {displayedVideos.map((video, i) => (
-                    <div key={`${video.path}-${i}`} className="relative hover:z-[600] overflow-visible">
+                  {visibleVideos.map(({ video, key }) => (
+                    <div key={key} className="relative hover:z-[600] overflow-visible">
                       <VideoCard
                         video={video}
-                        onPlay={(v) => { onClose(); onPlay(v); }}
-                        onInfo={(v) => { onClose(); onInfo(v); }}
+                        onPlay={playCard}
+                        onInfo={infoCard}
                         variant="grid"
                         enableHoverExpansion
                         progress={cardProgress(video, progresses)}

@@ -18,6 +18,8 @@ export interface CatalogFilters {
   watched: WatchedFilter;
   mediaType: MediaTypeFilter;
   genres: string[];
+  /** Genres to hide (double-click a tag). */
+  excludedGenres: string[];
   lengthMin: number;
   lengthMax: number;
   decade: string;
@@ -29,6 +31,7 @@ export const DEFAULT_CATALOG_FILTERS: CatalogFilters = {
   watched: 'all',
   mediaType: 'all',
   genres: [],
+  excludedGenres: [],
   lengthMin: 0,
   lengthMax: LENGTH_SLIDER_MAX,
   decade: 'any',
@@ -41,6 +44,7 @@ export function countActiveFilters(filters: CatalogFilters): number {
   if (filters.watched !== 'all') n++;
   if (filters.mediaType !== 'all') n++;
   if (filters.genres.length > 0) n++;
+  if (filters.excludedGenres.length > 0) n++;
   if (filters.lengthMin > 0 || filters.lengthMax < LENGTH_SLIDER_MAX) n++;
   if (filters.decade !== 'any' || filters.customYear.trim()) n++;
   if (filters.director.trim()) n++;
@@ -61,10 +65,11 @@ export function getItemSearchGenres(item: LocalFile): string[] {
   return getItemGenres(item);
 }
 
-export function matchesGenre(item: LocalFile, selected: string[]): boolean {
-  if (selected.length === 0) return true;
+export function matchesGenre(item: LocalFile, selected: string[], excluded: string[] = []): boolean {
+  if (selected.length === 0 && excluded.length === 0) return true;
   const itemGenres = getItemGenres(item);
-  return selected.some((s) => itemGenres.includes(s));
+  if (excluded.some((g) => itemGenres.includes(g))) return false;
+  return selected.length === 0 || selected.some((s) => itemGenres.includes(s));
 }
 
 /** Average episode length in seconds for series; total runtime for movies. */
@@ -179,7 +184,7 @@ export function applyCatalogFilters(
     (item) =>
       matchesMediaType(item, filters.mediaType) &&
       matchesWatchedFilter(item, filters.watched, progresses, profileId) &&
-      matchesGenre(item, filters.genres) &&
+      matchesGenre(item, filters.genres, filters.excludedGenres ?? []) &&
       matchesLengthRange(item, filters.lengthMin, filters.lengthMax) &&
       matchesYearFilter(item, filters.decade, filters.customYear) &&
       matchesDirectorFilter(item, filters.director),

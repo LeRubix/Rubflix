@@ -26,10 +26,13 @@ import {
   validateListName,
   type ListKind,
 } from '../utils/userLists';
-import { ThemedSelect, GRID_SORT_OPTIONS } from './ThemedSelect';
+import { SortControl } from './SortControl';
 import { ConfirmDialog } from './ConfirmDialog';
+import { sortVideos, type SortField, type SortState } from '../utils/sorting';
 
-type GridSort = 'az' | 'za' | 'year-new' | 'year-old' | 'recent' | 'duration-short' | 'duration-long';
+const GRID_SORT_FIELDS: SortField[] = ['title', 'year', 'added', 'length', 'size'];
+
+
 type Panel = 'titles' | 'add';
 
 function getSearchText(file: LocalFile): string {
@@ -51,24 +54,6 @@ function getSearchText(file: LocalFile): string {
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
-}
-
-function getSortTitle(v: LocalFile): string {
-  return (v.meta?.title || v.name).toLowerCase();
-}
-
-function getSortYear(v: LocalFile): number {
-  const y = v.meta?.year;
-  if (!y) return 0;
-  const n = parseInt(y, 10);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function getSortDuration(v: LocalFile): number {
-  if (v.isFolder && v.folderFiles?.length) {
-    return v.folderFiles.reduce((sum, ep) => sum + (ep.duration ?? 0), 0);
-  }
-  return v.duration ?? 0;
 }
 
 export function UserListGridModal({
@@ -101,7 +86,7 @@ export function UserListGridModal({
 
   const [panel, setPanel] = useState<Panel>('titles');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [sort, setSort] = useState<GridSort>('az');
+  const [sort, setSort] = useState<SortState>({ field: 'title', dir: 'asc' });
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
@@ -125,27 +110,7 @@ export function UserListGridModal({
     setAddFilters((f) => ({ ...f, mediaType: kind === 'tv' ? 'tv' : 'movie' }));
   }, [kind]);
 
-  const sortedListVideos = useMemo(() => {
-    const listCopy = [...listVideos];
-    switch (sort) {
-      case 'az':
-        return listCopy.sort((a, b) => getSortTitle(a).localeCompare(getSortTitle(b)));
-      case 'za':
-        return listCopy.sort((a, b) => getSortTitle(b).localeCompare(getSortTitle(a)));
-      case 'year-new':
-        return listCopy.sort((a, b) => getSortYear(b) - getSortYear(a));
-      case 'year-old':
-        return listCopy.sort((a, b) => getSortYear(a) - getSortYear(b));
-      case 'recent':
-        return listCopy.sort((a, b) => (b.dateModified ?? 0) - (a.dateModified ?? 0));
-      case 'duration-short':
-        return listCopy.sort((a, b) => getSortDuration(a) - getSortDuration(b));
-      case 'duration-long':
-        return listCopy.sort((a, b) => getSortDuration(b) - getSortDuration(a));
-      default:
-        return listCopy;
-    }
-  }, [listVideos, sort]);
+  const sortedListVideos = useMemo(() => sortVideos(listVideos, sort.field, sort.dir), [listVideos, sort]);
 
   const inListPaths = useMemo(() => new Set(list?.paths ?? []), [list?.paths]);
 
@@ -318,14 +283,7 @@ export function UserListGridModal({
               className="flex flex-col flex-1 min-h-0"
             >
               <div className="flex items-center gap-4 px-10 py-4 shrink-0 flex-wrap">
-                <ThemedSelect
-                  value={sort}
-                  onChange={setSort}
-                  options={GRID_SORT_OPTIONS}
-                  className="w-auto"
-                  buttonClassName="w-auto min-w-[10rem]"
-                  menuZIndex={550}
-                />
+                <SortControl fields={GRID_SORT_FIELDS} value={sort} onChange={setSort} menuZIndex={550} />
                 {sortedListVideos.length > 0 && (
                   <button
                     type="button"

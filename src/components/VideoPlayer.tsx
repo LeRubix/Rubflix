@@ -16,6 +16,7 @@ import {
 } from '../utils/subtitles';
 
 import { resolveOutroWindowSeconds } from '../utils/showSkip';
+import { notePlayback } from '../utils/playbackTracker';
 const PROGRESS_SAVE_MS = 5000;
 const VOLUME_WHEEL_STEP = 5;
 
@@ -147,6 +148,12 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
   }, [state.loaded, state.videoReady]);
 
   useEffect(() => api.onPlayerState(setState), [api]);
+
+  // Count real viewing time for watch history (seeks and pauses excluded).
+  useEffect(() => {
+    const playing = state.loaded && !state.pause && !state.buffering && !state.seeking && !state.eof;
+    notePlayback(session.path, state.timePos, state.duration, playing);
+  }, [session.path, state.timePos, state.duration, state.loaded, state.pause, state.buffering, state.seeking, state.eof]);
   useEffect(() => api.onPlayerFullscreen(setIsFullscreen), [api]);
 
   useEffect(() => {
@@ -189,6 +196,10 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
     const defaultTrack = audioTracks.find((t) => t.default) ?? audioTracks[0];
     const targetId = prefTrack?.id ?? defaultTrack.id;
     const correctingPref = pref != null && !prefTrack;
+    if (correctingPref) saveAudioPref(session.profileId, session.path, targetId);
+    // Re-selecting the playing track makes mpv seek back to refresh audio, which
+    // froze/rewound the picture about a second into playback.
+    if (state.audioId === targetId) return;
 
     (async () => {
       try {
@@ -202,7 +213,7 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
         console.warn('[VideoPlayer] audio-track error:', err);
       }
     })();
-  }, [state.loaded, state.tracks, session.path, session.profileId, api]);
+  }, [state.loaded, state.tracks, state.audioId, session.path, session.profileId, api]);
 
   const showFlash = (kind: NonNullable<Flash>['kind']) => setFlash({ kind, key: Date.now() });
 
@@ -384,7 +395,7 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
           while there's no video behind it. Fades out to reveal the video, but
           covers instantly. */}
       <div
-        className={`absolute inset-0 ${coverVideo ? 'bg-black' : 'bg-black/[0.01] transition-colors duration-300'}`}
+        className={`absolute inset-0 ${coverVideo ? 'bg-black' : 'bg-black/[0.01] transition-colors duration-150'}`}
         onClick={handleSurfaceClick}
         onDoubleClick={handleSurfaceDoubleClick}
       />

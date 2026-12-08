@@ -3,7 +3,9 @@ import { ProfileImageCropModal } from './ProfileImageCropModal';
 import { useProfileImageCropFlow } from '../hooks/useProfileImageCropFlow';
 import type { AppUpdateInfo } from '../utils/appUpdate';
 import { getBundledAppVersion, resolveAppVersion } from '../utils/appVersion';
-import { X, Palette, Image as ImageIcon, Save, Type, Maximize, Settings as SettingsIcon, MonitorPlay, ScreenShare, ShieldAlert, Check, User, Upload, Edit2, FolderOpen, Trash2 } from 'lucide-react';
+import { X, Palette, Image as ImageIcon, MonitorPlay, ScreenShare, SlidersHorizontal, Check, User, Upload, Edit2, FolderOpen, Trash2, Plus, RefreshCw, LayoutGrid, Info, AlertTriangle } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ColorPickerPanel, HexInput } from './ColorPicker';
 import type { Profile } from './ProfilesScreen';
 import {
   DEFAULT_TMDB_KEY_MASK,
@@ -37,7 +39,6 @@ export interface Settings {
   animeFolders?: string[];
   skipProfilePicker: boolean;
   defaultProfileId: string | null;
-  compactLibraryButton: boolean;
   autoSyncLibrary: boolean;
   customTmdbApiKey: string;
   watchedIndicatorMode: 'always' | 'hover' | 'never';
@@ -54,15 +55,27 @@ const RECENT_COLORS = ['#E50914', '#003e8f', '#bc13fe', '#555555', '#7b4cff'];
 
 const AVATAR_OPTIONS = Array.from({ length: 9 }, (_, i) => `./avatars/key${i + 1}.jpg`);
 
+export type SettingsTab = 'library' | 'appearance' | 'interface' | 'playback' | 'profiles' | 'advanced' | 'about';
+
+const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
+  { id: 'library', label: 'Library', icon: FolderOpen },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'interface', label: 'Interface', icon: LayoutGrid },
+  { id: 'playback', label: 'Playback', icon: MonitorPlay },
+  { id: 'profiles', label: 'Profiles', icon: User },
+  { id: 'advanced', label: 'Advanced', icon: SlidersHorizontal },
+  { id: 'about', label: 'About', icon: Info },
+];
+
 const REPO_URL = 'https://github.com/LeRubix/Rubflix';
 const FORK_REPO_URL = 'https://github.com/NekoIsUnavailable/Kudflix';
 
-export function SettingsModal({ onClose, onSave, currentSettings, activeProfileId: _activeProfileId, initialTab = 'general', onScanLibrary, librarySyncing = false, appUpdateInfo = null }: { 
+export function SettingsModal({ onClose, onSave, currentSettings, activeProfileId: _activeProfileId, initialTab = 'library', onScanLibrary, librarySyncing = false, appUpdateInfo = null }: { 
   onClose: () => void, 
   onSave: (settings: Settings) => void,
   currentSettings: Settings,
   activeProfileId?: string | null,
-  initialTab?: 'general' | 'library' | 'personalization' | 'profiles' | 'advanced',
+  initialTab?: SettingsTab,
   onScanLibrary?: () => void | Promise<void>,
   librarySyncing?: boolean,
   appUpdateInfo?: AppUpdateInfo | null,
@@ -76,7 +89,6 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
     animeFolders: currentSettings.animeFolders ?? [],
     skipProfilePicker: currentSettings.skipProfilePicker ?? false,
     defaultProfileId: currentSettings.defaultProfileId ?? null,
-    compactLibraryButton: currentSettings.compactLibraryButton ?? false,
     autoSyncLibrary: currentSettings.autoSyncLibrary ?? true,
     customTmdbApiKey: currentSettings.customTmdbApiKey ?? '',
     watchedIndicatorMode: currentSettings.watchedIndicatorMode ?? 'always',
@@ -87,7 +99,10 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
     appIcon: currentSettings.appIcon ?? 'default',
     hideHeaderIcon: currentSettings.hideHeaderIcon ?? false,
   });
-  const [activeTab, setActiveTab] = useState<'general' | 'library' | 'personalization' | 'profiles' | 'advanced'>(initialTab);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const [folderNotice, setFolderNotice] = useState<{ type: 'movie' | 'tv' | 'anime'; text: string } | null>(null);
+  const [missingFolders, setMissingFolders] = useState<Set<string>>(new Set());
   const [isDefaultTmdbKeyMode, setIsDefaultTmdbKeyMode] = useState(
     isUsingDefaultTmdbApiKey(currentSettings.customTmdbApiKey),
   );
@@ -216,13 +231,43 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
     const selected = await window.electronAPI.selectFolders();
     if (!selected.length) return;
     const key = type === 'movie' ? 'movieFolders' : type === 'tv' ? 'tvFolders' : 'animeFolders';
-    const existing = settings[key] ?? [];
-    const merged = [...existing];
+
+    // A file must belong to exactly one library, so a folder can't repeat or
+    // sit inside (or contain) another library folder, whatever its type.
+    const existing = folderGroups.flatMap((g) => g.folders.map((folder) => ({ folder, title: g.title })));
+    const added: string[] = [];
+    const problems: string[] = [];
     for (const folder of selected) {
-      if (!merged.includes(folder)) merged.push(folder);
+      const name = folderName(folder);
+      const clash = [...existing, ...added.map((f) => ({ folder: f, title: '' }))].find(
+        (e) => samePath(e.folder, folder) || isInside(folder, e.folder) || isInside(e.folder, folder),
+      );
+      if (!clash) {
+        added.push(folder);
+      } else if (samePath(clash.folder, folder)) {
+        problems.push(`${name} is already in ${clash.title || 'this list'}.`);
+      } else if (isInside(folder, clash.folder)) {
+        problems.push(`${name} is inside ${folderName(clash.folder)}${clash.title ? ` (${clash.title})` : ''}, which already includes it.`);
+      } else {
+        problems.push(`${name} contains ${folderName(clash.folder)}${clash.title ? ` (${clash.title})` : ''}. Remove that first to add the whole folder.`);
+      }
     }
-    setSettings({ ...settings, [key]: merged });
+
+    setFolderNotice(problems.length ? { type, text: problems.join(' ') } : null);
+    if (added.length) setSettings((prev) => ({ ...prev, [key]: [...(prev[key] ?? []), ...added] }));
   };
+
+  const allFolderKey = [...settings.movieFolders, ...settings.tvFolders, ...(settings.animeFolders ?? [])].join('\0');
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.pathExists) return;
+    let cancelled = false;
+    const folders = allFolderKey ? allFolderKey.split('\0') : [];
+    void Promise.all(folders.map(async (f) => [f, await api.pathExists(f)] as const)).then((results) => {
+      if (!cancelled) setMissingFolders(new Set(results.filter(([, ok]) => !ok).map(([f]) => f)));
+    });
+    return () => { cancelled = true; };
+  }, [allFolderKey]);
 
   const removeFolder = (type: 'movie' | 'tv' | 'anime', folder: string) => {
     const key = type === 'movie' ? 'movieFolders' : type === 'tv' ? 'tvFolders' : 'animeFolders';
@@ -250,6 +295,28 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
     void pickProfileImage();
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || cropImageSrc || showResetDataConfirm) return;
+      handleClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const folderGroups: { type: 'movie' | 'tv' | 'anime'; title: string; empty: string; folders: string[] }[] = [
+    { type: 'movie', title: 'Movies', empty: 'No movie folders yet.', folders: settings.movieFolders },
+    { type: 'tv', title: 'TV shows', empty: 'No TV folders yet.', folders: settings.tvFolders },
+    {
+      type: 'anime',
+      title: 'Anime',
+      empty: 'No anime folders yet. Titles in these folders use AniList for their info.',
+      folders: settings.animeFolders ?? [],
+    },
+  ];
+
+  const scale = currentSettings.uiScale || 1;
+
   return (
     <>
     {cropImageSrc && (
@@ -259,710 +326,330 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
         onApply={applyCrop}
       />
     )}
-    <div className="fixed inset-0 z-[200] bg-black/80 overflow-hidden p-4 flex items-center justify-center" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-      <div className="w-full max-w-[920px] h-[min(720px,calc(100vh-4rem))] flex">
-      <div className="bg-[#181818] w-full h-full rounded-xl shadow-2xl border border-gray-800 flex flex-col md:flex-row overflow-hidden min-h-0">
-        {/* Sidebar Tabs */}
-        <div className="w-full md:w-1/3 bg-[#111] p-4 md:p-6 border-b md:border-b-0 md:border-r border-gray-800 flex flex-col gap-2 shrink-0 overflow-y-auto min-h-0">
-          <h2 className="text-xl font-bold mb-6 text-white px-2">Settings</h2>
-          
-          <button 
-            onClick={() => setActiveTab('general')}
-            className={`flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-semibold transition ${activeTab === 'general' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'}`}
-          >
-            <SettingsIcon className="w-5 h-5" /> General
-          </button>
-          <button 
-            onClick={() => setActiveTab('library')}
-            className={`flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-semibold transition ${activeTab === 'library' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'}`}
-          >
-            <FolderOpen className="w-5 h-5" /> Library
-          </button>
-          <button 
-            onClick={() => setActiveTab('personalization')}
-            className={`flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-semibold transition ${activeTab === 'personalization' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'}`}
-          >
-            <Palette className="w-5 h-5" /> Personalization
-          </button>
-          <button 
-            onClick={() => setActiveTab('profiles')}
-            className={`flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-semibold transition ${activeTab === 'profiles' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'}`}
-          >
-            <User className="w-5 h-5" /> Profiles
-          </button>
-          <button 
-            onClick={() => setActiveTab('advanced')}
-            className={`flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-semibold transition ${activeTab === 'advanced' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'}`}
-          >
-            <ShieldAlert className="w-5 h-5" /> Advanced
-          </button>
-        </div>
+    <div
+      className="fixed inset-0 z-[200] bg-black/75 flex items-center justify-center p-6"
+      style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) handleClose(); }}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.98, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.2, ease: 'easeOut' }}
+        className="w-full max-w-[880px] flex bg-[#141414] rounded-md shadow-2xl shadow-black/70 border border-white/10 overflow-hidden"
+        // The app is zoomed by the UI scale, and vh inside a zoomed element is scaled too.
+        style={{ height: `min(640px, calc(${100 / scale}vh - ${5 / scale}rem))` }}
+      >
+        {/* Sidebar */}
+        <nav className="w-52 shrink-0 bg-black/40 border-r border-white/10 flex flex-col py-5 overflow-y-auto">
+          <h2 className="px-5 mb-4 text-lg font-bold text-white">Settings</h2>
+          {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => { setActiveTab(id); setEditingProfile(null); setShowAvatarGrid(false); }}
+                className={`relative flex items-center gap-3 px-5 py-2.5 text-sm text-left transition-colors ${
+                  active ? 'text-white font-semibold bg-white/[0.06]' : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-accent" />}
+                <Icon className="w-4 h-4 shrink-0" />
+                {label}
+              </button>
+            );
+          })}
+        </nav>
 
-        {/* Content Area */}
-        <div className="w-full md:w-2/3 flex flex-col min-h-0 min-w-0 flex-1">
-          <div className="shrink-0 flex justify-end px-4 pt-4 pb-2 border-b border-gray-800/60 md:border-b-0 md:pb-0">
+        {/* Content */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div className="shrink-0 flex items-center justify-between px-8 pt-5 pb-4">
+            <h3 className="text-xl font-bold text-white">{SETTINGS_TABS.find((t) => t.id === activeTab)?.label}</h3>
             <button
+              type="button"
               onClick={handleClose}
-              className="text-gray-400 hover:text-white transition p-1 rounded-lg hover:bg-white/10"
+              className="text-gray-400 hover:text-white transition p-1.5 rounded-full hover:bg-white/10"
               aria-label="Close settings"
             >
-              <X className="w-6 h-6" />
+              <X className="w-5 h-5" />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-8 pb-8 pt-4 md:pt-2 min-h-0">
-          {activeTab === 'general' && (
-            <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-300">
-              <h3 className="text-xl font-bold text-white mb-6">General Settings</h3>
-              
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2 flex items-center gap-2">
-                  <Type className="w-4 h-4" /> App Title
-                </label>
-                <input 
-                  type="text" 
-                  value={settings.appName}
-                  maxLength={MAX_APP_NAME_LENGTH}
-                  onChange={(e) => setSettings({ ...settings, appName: e.target.value.slice(0, MAX_APP_NAME_LENGTH) })}
-                  className="bg-black/50 border border-gray-700 rounded-lg px-4 py-3 text-sm text-white outline-none w-full focus:border-accent transition"
-                  placeholder="e.g., JOHNFLIX"
-                />
-                <p className="text-xs text-gray-500 mt-2">
-                  Replaces the Netflix logo in the top corner.{' '}
-                  <span className={settings.appName.length >= MAX_APP_NAME_LENGTH ? 'text-accent font-semibold' : ''}>
-                    {settings.appName.length}/{MAX_APP_NAME_LENGTH}
-                  </span>{' '}
-                  characters.
-                </p>
-              </div>
+          <div className="flex-1 overflow-y-auto px-8 pb-8 min-h-0">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="space-y-7"
+            >
+          {activeTab === 'appearance' && (
+            <>
+              <Group title="Branding">
+                <Row title="App name" description={`Shown in the top-left corner. ${settings.appName.length}/${MAX_APP_NAME_LENGTH} characters.`}>
+                  <input
+                    type="text"
+                    value={settings.appName}
+                    maxLength={MAX_APP_NAME_LENGTH}
+                    onChange={(e) => setSettings({ ...settings, appName: e.target.value.slice(0, MAX_APP_NAME_LENGTH) })}
+                    className={`${INPUT} w-48`}
+                    placeholder="e.g. JOHNFLIX"
+                  />
+                </Row>
+                <Row title="App icon" description="Window, taskbar, shortcuts and header logo.">
+                  <div className="flex gap-2">
+                    {(['default', 'alternate'] as const).map((variant) => {
+                      const src = iconPreviews[variant];
+                      const selected = (settings.appIcon ?? 'default') === variant;
+                      return (
+                        <button
+                          key={variant}
+                          type="button"
+                          onClick={() => selectAppIcon(variant)}
+                          title={variant === 'default' ? 'Default' : 'Alternate'}
+                          className={`rounded-md p-0.5 border-2 transition ${selected ? 'border-white' : 'border-transparent opacity-60 hover:opacity-100'}`}
+                        >
+                          {src ? <img src={src} alt="" className="w-9 h-9 rounded object-cover" /> : <div className="w-9 h-9 rounded bg-gray-800" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Row>
+                <Row title="Show header logo" description="The icon next to the app name.">
+                  <Toggle checked={!settings.hideHeaderIcon} onChange={(v) => setSettings({ ...settings, hideHeaderIcon: !v })} />
+                </Row>
+              </Group>
 
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2 flex items-center gap-2">
-                  <Maximize className="w-4 h-4" /> UI Scale: {Math.round(settings.uiScale * 100)}%
-                </label>
-                <input 
-                  type="range" 
-                  min="0.5" max="1.5" step="0.05"
-                  value={settings.uiScale}
-                  onChange={(e) => setSettings({ ...settings, uiScale: parseFloat(e.target.value) })}
-                  className="w-full accent-accent"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-4 bg-black/50 border border-gray-700 rounded-lg px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-gray-300">Watch Online Tab Style</p>
-                  <p className="text-xs text-gray-500 mt-1">Next to Movies in the header.</p>
-                </div>
-                <ThemedSelect
-                  value={settings.watchOnlineNav ?? 'text'}
-                  onChange={(v) => setSettings({ ...settings, watchOnlineNav: v })}
-                  options={WATCH_ONLINE_NAV_OPTIONS}
-                  className="w-40 shrink-0"
-                  buttonClassName="px-3 py-2 bg-black/70 border-gray-700 text-xs w-full"
-                  menuZIndex={450}
-                />
-              </div>
-
-              <div className="flex items-center justify-between bg-black/50 border border-gray-700 rounded-lg px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-gray-300">Icon-only library button</p>
-                  <p className="text-xs text-gray-500 mt-1">Show Manage Library as a header icon like Search and Settings.</p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.compactLibraryButton}
-                  onClick={() => setSettings({ ...settings, compactLibraryButton: !settings.compactLibraryButton })}
-                  className={`relative w-12 h-6 rounded-full transition ${settings.compactLibraryButton ? 'bg-accent' : 'bg-gray-600'}`}
-                >
-                  <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${settings.compactLibraryButton ? 'translate-x-6' : ''}`} />
-                </button>
-              </div>
-
-              <div className="bg-black/50 border border-gray-700 rounded-lg px-4 py-3 space-y-2">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-sm font-semibold text-gray-300">Discord Rich Presence</p>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.discordRpcEnabled ?? true}
-                    onClick={() => {
-                      const next = !(settings.discordRpcEnabled ?? true);
-                      setSettings({ ...settings, discordRpcEnabled: next });
-                      window.electronAPI?.setDiscordRpcEnabled?.(next);
-                    }}
-                    className={`relative w-12 h-6 rounded-full transition shrink-0 ${(settings.discordRpcEnabled ?? true) ? 'bg-accent' : 'bg-gray-600'}`}
-                  >
-                    <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${(settings.discordRpcEnabled ?? true) ? 'translate-x-6' : ''}`} />
-                  </button>
-                </div>
-                {(settings.discordRpcEnabled ?? true) && (
-                  <>
-                    <ThemedSelect
-                      value={settings.discordActivityStyle ?? 'watching'}
-                      onChange={(v) => {
-                        setSettings({ ...settings, discordActivityStyle: v });
-                        window.electronAPI?.setDiscordRpcActivityStyle?.(v);
-                      }}
-                      options={DISCORD_ACTIVITY_STYLE_OPTIONS}
-                      buttonClassName="px-3 py-2 bg-black/70 border-gray-700 text-xs"
-                      menuZIndex={450}
+              <Group title="Colour">
+                <Row title="Theme colour" description="Buttons, highlights and progress bars.">
+                  <div className="flex items-center gap-2">
+                    {RECENT_COLORS.map((color) => {
+                      const selected = settings.accentColor.toLowerCase() === color.toLowerCase();
+                      return (
+                        <button
+                          key={color}
+                          type="button"
+                          onClick={() => setSettings({ ...settings, accentColor: color })}
+                          aria-label={color}
+                          className={`w-7 h-7 rounded-full flex items-center justify-center transition ${selected ? 'ring-2 ring-white ring-offset-2 ring-offset-[#141414]' : 'hover:scale-110'}`}
+                          style={{ backgroundColor: color }}
+                        >
+                          {selected && <Check className="w-3.5 h-3.5 text-white" />}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      title="Custom colour"
+                      aria-expanded={showColorPicker}
+                      onClick={() => setShowColorPicker((v) => !v)}
+                      className={`w-7 h-7 rounded-full transition hover:scale-110 ${
+                        showColorPicker || !RECENT_COLORS.some((c) => c.toLowerCase() === settings.accentColor.toLowerCase())
+                          ? 'ring-2 ring-white ring-offset-2 ring-offset-[#141414]'
+                          : ''
+                      }`}
+                      style={{ background: 'conic-gradient(#f43f5e, #f59e0b, #84cc16, #06b6d4, #6366f1, #d946ef, #f43f5e)' }}
                     />
-                    <p className="text-xs text-gray-500">Sets your Discord status to show what you&apos;re watching.</p>
-                  </>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2">Watched indicator</label>
-                <ThemedSelect
-                  value={settings.watchedIndicatorMode}
-                  onChange={(v) => setSettings({ ...settings, watchedIndicatorMode: v })}
-                  options={WATCHED_INDICATOR_OPTIONS}
-                  buttonClassName="px-4 py-3 bg-black/50 border-gray-700"
-                  menuZIndex={450}
-                />
-                <p className="text-xs text-gray-500 mt-2">
-                  Controls the eye icon on watched thumbnails. Watched status is always tracked for filters and toggles.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2">Title detail actions</label>
-                <ThemedSelect
-                  value={settings.detailModalActionsMode}
-                  onChange={(v) => setSettings({ ...settings, detailModalActionsMode: v })}
-                  options={DETAIL_MODAL_ACTIONS_OPTIONS}
-                  buttonClassName="px-4 py-3 bg-black/50 border-gray-700"
-                  menuZIndex={450}
-                />
-                <p className="text-xs text-gray-500 mt-2">
-                  Edit and Lists on the expanded title view, separate icons or combined under a ⋯ menu.
-                </p>
-              </div>
-
-              <div className="pt-6 border-t border-gray-800 space-y-1">
-                <p className="text-xs text-gray-500">
-                  <a
-                    href={REPO_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-gray-400 hover:text-white underline font-semibold"
-                  >
-                    {settings.appName} v{appVersion}
-                  </a>
-                </p>
-                {appUpdateInfo?.status === 'update' && appUpdateInfo.latestVersion && (
-                  <p className="text-xs">
-                    <a
-                      href={appUpdateInfo.releaseUrl ?? REPO_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-accent hover:underline font-semibold"
+                    <HexInput
+                      value={settings.accentColor}
+                      onChange={(hex) => setSettings({ ...settings, accentColor: hex })}
+                      className={`${INPUT} w-[5.5rem] ml-1 text-center`}
+                    />
+                  </div>
+                </Row>
+                <AnimatePresence initial={false}>
+                  {showColorPicker && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.2, ease: 'easeOut' }}
+                      className="overflow-hidden"
                     >
-                      Update available: v{appUpdateInfo.latestVersion}
-                    </a>
-                  </p>
-                )}
-                {appUpdateInfo?.status === 'current' && (
-                  <p className="text-xs text-gray-600">You&apos;re up to date.</p>
-                )}
-              </div>
+                      <div className="p-4">
+                        <ColorPickerPanel
+                          value={settings.accentColor}
+                          onChange={(hex) => setSettings((prev) => ({ ...prev, accentColor: hex }))}
+                        />
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </Group>
 
-            </div>
+              <Group title="Background">
+                <Row title="Wallpaper" description={settings.wallpaperPath ? settings.wallpaperPath.split(/[/\\]/).pop() : 'None'}>
+                  <div className="flex items-center gap-2">
+                    {settings.wallpaperPath && (
+                      <button type="button" onClick={() => setSettings({ ...settings, wallpaperPath: '' })} className={BTN_GHOST}>
+                        Remove
+                      </button>
+                    )}
+                    <button type="button" onClick={pickWallpaper} className={BTN}>
+                      <ImageIcon className="w-4 h-4" /> Choose
+                    </button>
+                  </div>
+                </Row>
+                <Row
+                  title="Background darkness"
+                  description={settings.wallpaperPath ? 'How much the wallpaper is dimmed.' : 'Choose a wallpaper to use this.'}
+                  disabled={!settings.wallpaperPath}
+                >
+                  <Slider
+                    value={settings.overlayOpacity}
+                    min={0}
+                    max={1}
+                    step={0.1}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => setSettings({ ...settings, overlayOpacity: v })}
+                  />
+                </Row>
+              </Group>
+            </>
+          )}
+
+          {activeTab === 'interface' && (
+            <>
+              <Group title="Display">
+                <Row title="Interface size" description="Scales the whole app.">
+                  <Slider
+                    value={settings.uiScale}
+                    min={0.5}
+                    max={1.5}
+                    step={0.05}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => setSettings({ ...settings, uiScale: v })}
+                  />
+                </Row>
+              </Group>
+
+              <Group title="Header">
+                <Row title="Watch Online tab" description="How it appears next to Movies.">
+                  <ThemedSelect
+                    value={settings.watchOnlineNav ?? 'text'}
+                    onChange={(v) => setSettings({ ...settings, watchOnlineNav: v })}
+                    options={WATCH_ONLINE_NAV_OPTIONS}
+                    className="w-56"
+                    buttonClassName={SELECT}
+                    menuZIndex={450}
+                  />
+                </Row>
+              </Group>
+
+              <Group title="Titles">
+                <Row title="Watched indicator" description="The eye icon on watched thumbnails. Watched status is always tracked.">
+                  <ThemedSelect
+                    value={settings.watchedIndicatorMode}
+                    onChange={(v) => setSettings({ ...settings, watchedIndicatorMode: v })}
+                    options={WATCHED_INDICATOR_OPTIONS}
+                    className="w-56"
+                    buttonClassName={SELECT}
+                    menuZIndex={450}
+                  />
+                </Row>
+                <Row title="Edit and Lists buttons" description="On a title's info page: separate icons, or together in a ⋯ menu.">
+                  <ThemedSelect
+                    value={settings.detailModalActionsMode}
+                    onChange={(v) => setSettings({ ...settings, detailModalActionsMode: v })}
+                    options={DETAIL_MODAL_ACTIONS_OPTIONS}
+                    className="w-56"
+                    buttonClassName={SELECT}
+                    menuZIndex={450}
+                  />
+                </Row>
+              </Group>
+            </>
           )}
 
           {activeTab === 'library' && (
-            <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-300">
-              <h3 className="text-xl font-bold text-white mb-6">Library Folders</h3>
-              <p className="text-sm text-gray-400 -mt-4 mb-6">
-                Add one or more folders for movies and TV shows. Each section scans its own folders independently.
-              </p>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-3">Movie Folders</label>
-                <div className="space-y-2 mb-3">
-                  {settings.movieFolders.length === 0 ? (
-                    <p className="text-xs text-gray-500 italic">No movie folders selected.</p>
-                  ) : settings.movieFolders.map(folder => (
-                    <div key={folder} className="flex items-center gap-2 bg-black/50 border border-gray-700 rounded-lg px-3 py-2">
-                      <FolderOpen className="w-4 h-4 text-gray-400 flex-shrink-0" />
-                      <span className="text-sm text-gray-300 truncate flex-grow" title={folder}>{folder}</span>
-                      <button onClick={() => removeFolder('movie', folder)} className="text-gray-500 hover:text-red-400 transition flex-shrink-0">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  onClick={() => addFolders('movie')}
-                  className="flex items-center gap-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-white text-sm font-semibold transition"
-                >
-                  <FolderOpen className="w-4 h-4" /> Add Movie Folder(s)
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-3">TV Show Folders</label>
-                <div className="space-y-2 mb-3">
-                  {settings.tvFolders.length === 0 ? (
-                    <p className="text-xs text-gray-500 italic">No TV show folders selected.</p>
-                  ) : settings.tvFolders.map(folder => (
-                    <div key={folder} className="flex items-center gap-2 bg-black/50 border border-gray-700 rounded-lg px-3 py-2">
-                      <FolderOpen className="w-4 h-4 text-gray-400 flex-shrink-0" />
-                      <span className="text-sm text-gray-300 truncate flex-grow" title={folder}>{folder}</span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={(settings.tvParentFolders ?? []).includes(folder)}
-                        onClick={() => toggleTvParentFolder(folder)}
-                        className={`text-[11px] font-bold px-2 py-1 rounded border shrink-0 transition ${
-                          (settings.tvParentFolders ?? []).includes(folder)
-                            ? 'border-accent bg-accent text-white'
-                            : 'border-gray-600 text-gray-400 hover:text-white hover:border-gray-400'
-                        }`}
-                        title="Treat this folder as a container: series are the folders inside it"
-                      >
-                        Parent folder
-                      </button>
-                      <button onClick={() => removeFolder('tv', folder)} className="text-gray-500 hover:text-red-400 transition flex-shrink-0">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  onClick={() => addFolders('tv')}
-                  className="flex items-center gap-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-white text-sm font-semibold transition"
-                >
-                  <FolderOpen className="w-4 h-4" /> Add TV Folder(s)
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-3">Anime Folders (AniList)</label>
-                <div className="space-y-2 mb-3">
-                  {(settings.animeFolders ?? []).length === 0 ? (
-                    <p className="text-xs text-gray-500 italic">No anime folders selected. Anime in these folders will automatically query AniList.</p>
-                  ) : (settings.animeFolders ?? []).map(folder => (
-                    <div key={folder} className="flex items-center gap-2 bg-black/50 border border-gray-700 rounded-lg px-3 py-2">
-                      <FolderOpen className="w-4 h-4 text-gray-400 flex-shrink-0" />
-                      <span className="text-sm text-gray-300 truncate flex-grow" title={folder}>{folder}</span>
-                      <button onClick={() => removeFolder('anime', folder)} className="text-gray-500 hover:text-red-400 transition flex-shrink-0">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  onClick={() => addFolders('anime')}
-                  className="flex items-center gap-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-white text-sm font-semibold transition"
-                >
-                  <FolderOpen className="w-4 h-4" /> Add Anime Folder(s)
-                </button>
-              </div>
-
-              <div className="border-t border-gray-800 pt-8 space-y-4">
-                <div className="flex items-center justify-between bg-black/50 border border-gray-700 rounded-lg px-4 py-3">
-                  <div>
-                    <p className="text-sm font-semibold text-gray-300">Auto-sync library</p>
-                    <p className="text-xs text-gray-500 mt-1">Automatically refresh when files are added or removed in your folders.</p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.autoSyncLibrary}
-                    onClick={() => setSettings({ ...settings, autoSyncLibrary: !settings.autoSyncLibrary })}
-                    className={`relative w-12 h-6 rounded-full transition ${settings.autoSyncLibrary ? 'bg-accent' : 'bg-gray-600'}`}
-                  >
-                    <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${settings.autoSyncLibrary ? 'translate-x-6' : ''}`} />
-                  </button>
-                </div>
-
-                {onScanLibrary && (
-                  <button
-                    type="button"
-                    onClick={() => onScanLibrary()}
-                    disabled={librarySyncing}
-                    className="flex items-center gap-2 bg-accent hover:opacity-90 disabled:opacity-50 px-4 py-2 rounded-lg text-white text-sm font-semibold transition"
-                  >
-                    {librarySyncing ? 'Scanning…' : 'Scan library now'}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'personalization' && (
-            <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-300">
-              <h3 className="text-xl font-bold text-white mb-6">Personalization</h3>
-
-              {/* Accent Color Section matching the user's screenshot */}
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2">Accent Color</label>
-                <div className="flex items-center gap-4 mb-4">
-                  <div className="relative w-12 h-12 rounded overflow-hidden border-2 border-gray-600 focus-within:border-white transition shadow-lg bg-black">
-                    <input 
-                      type="color" 
-                      value={settings.accentColor}
-                      onChange={(e) => setSettings({ ...settings, accentColor: e.target.value })}
-                      className="absolute -top-2 -left-2 w-16 h-16 cursor-pointer"
-                    />
-                  </div>
-                  <span className="text-gray-300 text-sm font-mono tracking-wider">{settings.accentColor}</span>
-                </div>
-                
-                <div className="mt-4">
-                  <label className="block text-xs font-semibold text-gray-500 mb-2">Recent colors</label>
-                  <div className="flex gap-2">
-                    {RECENT_COLORS.map((color) => (
-                      <button
-                        key={color}
-                        onClick={() => setSettings({ ...settings, accentColor: color })}
-                        className={`w-10 h-10 rounded border-2 transition relative ${settings.accentColor.toLowerCase() === color ? 'border-white scale-110' : 'border-transparent hover:scale-105'}`}
-                        style={{ backgroundColor: color }}
-                      >
-                        {settings.accentColor.toLowerCase() === color && (
-                          <div className="absolute -top-1 -right-1 bg-black rounded-full border border-gray-600 p-0.5">
-                            <Check className="w-3 h-3 text-white" />
-                          </div>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2">Custom Wallpaper</label>
-                <button
-                  type="button"
-                  onClick={pickWallpaper}
-                  className="flex items-center gap-3 bg-black/50 border border-gray-700 rounded-lg px-4 py-3 w-full hover:border-gray-500 transition cursor-pointer group text-left"
-                >
-                  <ImageIcon className="w-5 h-5 text-gray-400 group-hover:text-white shrink-0" />
-                  <span className="text-sm text-gray-300 truncate">
-                    {settings.wallpaperPath ? settings.wallpaperPath.split(/[/\\]/).pop() : 'Click to browse...'}
-                  </span>
-                </button>
-                {settings.wallpaperPath && (
-                  <button 
-                    onClick={() => setSettings({ ...settings, wallpaperPath: '' })}
-                    className="text-xs text-red-500 mt-2 hover:underline font-semibold"
-                  >
-                    Remove Wallpaper
-                  </button>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2">App icon</label>
-                <p className="text-xs text-gray-500 mb-3">Window, taskbar, shortcuts, and the header logo.</p>
-                <div className="flex gap-3">
-                  {(['default', 'alternate'] as const).map((variant) => {
-                    const src = iconPreviews[variant];
-                    const selected = (settings.appIcon ?? 'default') === variant;
-                    return (
-                      <button
-                        key={variant}
-                        type="button"
-                        onClick={() => selectAppIcon(variant)}
-                        className={`flex flex-col items-center gap-2 p-3 rounded-lg border-2 transition ${
-                          selected ? 'border-white bg-white/10' : 'border-gray-700 hover:border-gray-500'
-                        }`}
-                      >
-                        {src ? (
-                          <img src={src} alt="" className="w-14 h-14 rounded-md object-cover" />
-                        ) : (
-                          <div className="w-14 h-14 rounded-md bg-gray-800" />
-                        )}
-                        <span className="text-xs font-semibold text-gray-300">
-                          {variant === 'default' ? 'Default' : 'Alternate'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between bg-black/50 border border-gray-700 rounded-lg px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-gray-300">Hide header logo</p>
-                  <p className="text-xs text-gray-500 mt-1">Keep the app name in the top left without the icon.</p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.hideHeaderIcon ?? false}
-                  onClick={() => setSettings({ ...settings, hideHeaderIcon: !settings.hideHeaderIcon })}
-                  className={`relative w-12 h-6 rounded-full transition ${settings.hideHeaderIcon ? 'bg-accent' : 'bg-gray-600'}`}
-                >
-                  <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${settings.hideHeaderIcon ? 'translate-x-6' : ''}`} />
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-300 mb-2">
-                  Background Darkness: {Math.round(settings.overlayOpacity * 100)}%
-                </label>
-                <input 
-                  type="range" 
-                  min="0" max="1" step="0.1"
-                  value={settings.overlayOpacity}
-                  onChange={(e) => setSettings({ ...settings, overlayOpacity: parseFloat(e.target.value) })}
-                  className="w-full accent-accent"
-                />
-              </div>
-
-            </div>
-          )}
-
-          {activeTab === 'profiles' && (
-            <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
-              <h3 className="text-xl font-bold text-white mb-2">Profiles</h3>
-
-              {!editingProfile && (
-                <div
-                  className="flex items-center gap-3 mb-4 bg-gray-800/30 p-4 rounded-lg border border-gray-800 cursor-pointer hover:bg-gray-800/50 transition"
-                  onClick={() => {
-                    const next = !settings.skipProfilePicker;
-                    let defaultProfileId = settings.defaultProfileId;
-                    if (next && !defaultProfileId && profiles.length > 0) {
-                      defaultProfileId = profiles[0].id;
-                    }
-                    setSettings({ ...settings, skipProfilePicker: next, defaultProfileId });
-                  }}
-                >
-                  <User className="w-5 h-5 text-accent flex-shrink-0" />
-                  <div className="flex-grow min-w-0">
-                    <span className="text-sm font-bold text-white block">Skip profile selection on startup</span>
-                    <span className="text-xs text-gray-400">Sign in with your default profile automatically</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.skipProfilePicker}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      let defaultProfileId = settings.defaultProfileId;
-                      if (next && !defaultProfileId && profiles.length > 0) {
-                        defaultProfileId = profiles[0].id;
-                      }
-                      setSettings({ ...settings, skipProfilePicker: next, defaultProfileId });
-                    }}
-                    className="w-5 h-5 accent-accent flex-shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                </div>
-              )}
-              
-              {editingProfile && showAvatarGrid ? (
-                // Avatar grid picker
-                <div>
-                  <h4 className="text-sm font-semibold text-gray-300 mb-4">Choose Avatar for {editingProfile.name}</h4>
-                  <div className="grid grid-cols-3 gap-3 mb-4">
-                    {AVATAR_OPTIONS.map((avatar, i) => (
-                      <button
-                        key={i}
-                        onClick={() => {
-                          const updated = { ...editingProfile, avatar };
-                          setEditingProfile(updated);
-                          const newProfiles = profiles.map(p => p.id === updated.id ? updated : p);
-                          setProfiles(newProfiles);
-                          localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
-                          setShowAvatarGrid(false);
-                        }}
-                        className={`w-full aspect-square rounded-lg overflow-hidden border-4 transition-all duration-200 hover:scale-105 ${editingProfile.avatar === avatar ? 'border-white' : 'border-transparent hover:border-gray-500'}`}
-                      >
-                        <img src={avatar} alt={`Avatar ${i + 1}`} className='w-full h-full object-cover' />
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleCustomAvatarUpload}
-                    className='inline-flex items-center gap-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-white text-sm font-semibold transition'
-                  >
-                    <Upload className='w-4 h-4' /> Upload Custom
-                  </button>
-                  <button onClick={() => setShowAvatarGrid(false)} className="ml-2 text-sm text-gray-400 hover:text-white transition">Cancel</button>
-                </div>
-              ) : editingProfile ? (
-                // Edit profile inline
-                <div className="space-y-4">
-                  <div className="flex items-center gap-4">
-                    <button onClick={() => setShowAvatarGrid(true)} className="w-20 h-20 rounded-lg overflow-hidden border-2 border-transparent hover:border-white transition-all group relative flex-shrink-0">
-                      <img src={editingProfile.avatar} className="w-full h-full object-cover" />
-                      <div className='absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center'>
-                        <Edit2 className='w-5 h-5 text-white' />
-                      </div>
+            <>
+              {folderGroups.map(({ type, title, empty, folders }) => (
+                <Group key={type} title={title}>
+                  {folders.length === 0 ? (
+                    <p className="px-4 py-3.5 text-sm text-gray-500">{empty}</p>
+                  ) : (
+                    folders.map((folder) => {
+                      const isParent = (settings.tvParentFolders ?? []).includes(folder);
+                      return (
+                        <div key={folder} className="flex items-center gap-3 px-4 py-2.5">
+                          <FolderOpen className="w-4 h-4 text-gray-500 shrink-0" />
+                          <span className="text-sm text-gray-200 truncate flex-1" title={folder}>{folder}</span>
+                          {missingFolders.has(folder) && (
+                            <span
+                              className="inline-flex items-center gap-1 text-xs text-amber-400 shrink-0"
+                              title="This folder can't be found right now (e.g. an unplugged drive). Its titles and progress are kept."
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5" /> Not found
+                            </span>
+                          )}
+                          {type === 'tv' && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isParent}
+                              onClick={() => toggleTvParentFolder(folder)}
+                              title="Treat this as a folder of shows: each folder inside it is a series"
+                              className={`text-xs font-semibold px-2.5 py-1 rounded-full border shrink-0 transition ${
+                                isParent ? 'border-white bg-white text-black' : 'border-white/20 text-gray-400 hover:text-white hover:border-white/50'
+                              }`}
+                            >
+                              Folder of shows
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => removeFolder(type, folder)}
+                            aria-label={`Remove ${folder}`}
+                            className="p-1.5 rounded-full text-gray-500 hover:text-white hover:bg-white/10 transition shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div className="px-4 py-2.5">
+                    <button type="button" onClick={() => addFolders(type)} className={BTN_GHOST}>
+                      <Plus className="w-4 h-4" /> Add folder
                     </button>
-                    <div className="flex-grow space-y-2">
-                      <input 
-                        type="text" value={editingProfile.name}
-                        onChange={e => setEditingProfile({ ...editingProfile, name: e.target.value })}
-                        className="bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none w-full focus:border-white transition"
-                      />
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-gray-500">Color</span>
-                        <input type="color" value={editingProfile.color} onChange={e => setEditingProfile({ ...editingProfile, color: e.target.value })} className="w-6 h-6 rounded cursor-pointer border-none bg-transparent" />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <button onClick={() => {
-                      const exists = profiles.find(p => p.id === editingProfile.id);
-                      let newProfiles;
-                      if (exists) {
-                        newProfiles = profiles.map(p => p.id === editingProfile.id ? editingProfile : p);
-                      } else {
-                        newProfiles = [...profiles, editingProfile];
-                      }
-                      setProfiles(newProfiles);
-                      localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
-                      setEditingProfile(null);
-                    }} className="bg-white text-black px-4 py-1.5 rounded text-sm font-bold hover:bg-gray-200 transition">Save</button>
-                    <button onClick={() => setEditingProfile(null)} className="text-gray-400 text-sm hover:text-white transition px-4 py-1.5 border border-gray-600 rounded">Cancel</button>
-                    {profiles.find(p => p.id === editingProfile.id) && profiles.length > 1 && (
-                      <button onClick={() => {
-                        const newProfiles = profiles.filter(p => p.id !== editingProfile.id);
-                        setProfiles(newProfiles);
-                        localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
-                        if (settings.defaultProfileId === editingProfile.id) {
-                          setSettings({
-                            ...settings,
-                            defaultProfileId: newProfiles[0]?.id ?? null,
-                            skipProfilePicker: newProfiles.length > 0 && settings.skipProfilePicker,
-                          });
-                        }
-                        setEditingProfile(null);
-                      }} className="ml-auto text-red-500 text-sm hover:text-white hover:bg-red-500 transition px-4 py-1.5 border border-red-500 rounded font-bold">
-                        Delete
-                      </button>
+                    {folderNotice?.type === type && (
+                      <p className="text-xs text-amber-400 mt-1.5 px-1">{folderNotice.text}</p>
                     )}
                   </div>
-                </div>
-              ) : (
-                // Profile list
-                <div className="space-y-3">
-                  {settings.skipProfilePicker && (
-                    <p className="text-xs text-gray-500 mb-1">Default profile:</p>
-                  )}
-                  {profiles.map(p => (
-                    <div key={p.id} className={`flex items-center gap-4 p-3 rounded-lg border transition group ${settings.defaultProfileId === p.id && settings.skipProfilePicker ? 'bg-gray-800/60 border-accent/40' : 'bg-gray-800/30 border-gray-800 hover:bg-gray-800/50'}`}>
-                      <div className="w-12 h-12 rounded overflow-hidden flex-shrink-0 border-2 border-transparent group-hover:border-gray-600 transition" style={{ backgroundColor: p.color }}>
-                        <img src={p.avatar} className="w-full h-full object-cover" alt="" />
-                      </div>
-                      <span className="text-white font-semibold flex-grow truncate">{p.name}</span>
-                      {settings.skipProfilePicker && (
-                        <button
-                          onClick={() => setSettings({ ...settings, defaultProfileId: p.id })}
-                          className={`text-xs font-bold px-3 py-1 rounded transition flex-shrink-0 ${settings.defaultProfileId === p.id ? 'bg-accent text-white' : 'bg-gray-700/50 text-gray-400 hover:text-white'}`}
-                        >
-                          {settings.defaultProfileId === p.id ? 'Default' : 'Set default'}
-                        </button>
-                      )}
-                      <button onClick={() => setEditingProfile(p)} className="text-gray-400 hover:text-white text-sm font-semibold transition bg-gray-700/50 px-3 py-1 rounded flex-shrink-0">Edit</button>
-                    </div>
-                  ))}
-                  
-                  <button onClick={() => {
-                    setEditingProfile({
-                      id: Date.now().toString(),
-                      name: 'New Profile',
-                      color: '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6, '0'),
-                      avatar: `./avatars/key${Math.floor(Math.random() * 9) + 1}.jpg`
-                    });
-                  }} className="w-full flex items-center justify-center gap-2 bg-gray-800/30 hover:bg-gray-800/80 p-3 rounded-lg border border-gray-700 border-dashed text-gray-400 hover:text-white transition font-semibold">
-                    + Add New Profile
-                  </button>
-                </div>
-              )}
-            </div>
+                </Group>
+              ))}
+
+              <Group title="Sync">
+                <Row title="Auto-sync" description="Refresh the library when files are added or removed.">
+                  <Toggle checked={settings.autoSyncLibrary} onChange={(v) => setSettings({ ...settings, autoSyncLibrary: v })} />
+                </Row>
+                {onScanLibrary && (
+                  <Row title="Scan now" description="Look for new, changed and removed files.">
+                    <button type="button" onClick={() => onScanLibrary()} disabled={librarySyncing} className={BTN}>
+                      <RefreshCw className={`w-4 h-4 ${librarySyncing ? 'animate-spin' : ''}`} />
+                      {librarySyncing ? 'Scanning…' : 'Scan'}
+                    </button>
+                  </Row>
+                )}
+              </Group>
+            </>
           )}
 
-          {activeTab === 'advanced' && (
-            <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
-              <h3 className="text-xl font-bold text-white">Advanced</h3>
-
-              <section className="rounded-lg border border-gray-800 bg-gray-800/20 p-4 space-y-3">
-                <label className="block text-sm font-bold text-white">TMDB API Key</label>
-                <input
-                  type={isDefaultTmdbKeyMode && !settings.customTmdbApiKey.trim() ? 'password' : 'text'}
-                  value={tmdbKeyInput}
-                  onFocus={handleTmdbKeyFocus}
-                  onChange={(e) => {
-                    setTmdbKeyInput(e.target.value);
-                    setTmdbKeyError(null);
-                    if (e.target.value.trim() && e.target.value !== DEFAULT_TMDB_KEY_MASK) {
-                      setIsDefaultTmdbKeyMode(false);
-                    }
-                  }}
-                  className="w-full bg-black/50 border border-gray-700 rounded-lg px-4 py-2 text-sm text-white outline-none focus:border-accent transition font-mono"
-                  placeholder="Enter your TMDB API key"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <p className="text-xs text-gray-500">
-                  Used for posters, descriptions, and episode info. Get a free key at{' '}
-                  <a
-                    href="https://www.themoviedb.org/settings/api"
-                    className="text-gray-400 hover:text-white underline"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    themoviedb.org/settings/api
-                  </a>
-                  .
-                  {isUsingDefaultTmdbApiKey(settings.customTmdbApiKey) && isDefaultTmdbKeyMode && (
-                    <>
-                      <br />
-                      <span className="text-gray-400 italic">Currently using built-in default key.</span>
-                    </>
-                  )}
-                </p>
-           
-                {tmdbKeyError && <p className="text-xs text-red-400">{tmdbKeyError}</p>}
-                <button
-                  type="button"
-                  onClick={handleResetTmdbKey}
-                  disabled={isUsingDefaultTmdbApiKey(settings.customTmdbApiKey) && isDefaultTmdbKeyMode}
-                  className="text-sm text-gray-400 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition font-semibold"
-                >
-                  Reset to default
-                </button>
-              </section>
-
-              <section className="rounded-lg border border-gray-800 bg-gray-800/20 overflow-hidden">
-                <div
-                  className="flex items-center gap-3 p-4 cursor-pointer hover:bg-gray-800/40 transition"
-                  onClick={() => setSettings({ ...settings, useExternalPlayer: !settings.useExternalPlayer })}
-                >
-                  <MonitorPlay className="w-5 h-5 text-accent shrink-0" />
-                  <div className="flex-grow min-w-0">
-                    <label className="text-sm font-bold text-white block cursor-pointer">
-                      External video player
-                    </label>
-                    <span className="text-xs text-gray-500">VLC or PotPlayer instead of built-in mpv</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.useExternalPlayer}
-                    onChange={(e) => setSettings({ ...settings, useExternalPlayer: e.target.checked })}
-                    className="w-5 h-5 accent-accent shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                </div>
-
+          {activeTab === 'playback' && (
+            <>
+              <Group title="Player">
+                <Row title="Use an external player" description="Open files in VLC, PotPlayer or similar instead of the built-in player.">
+                  <Toggle checked={settings.useExternalPlayer} onChange={(v) => setSettings({ ...settings, useExternalPlayer: v })} />
+                </Row>
                 {settings.useExternalPlayer && (
-                  <div className="px-4 pb-4 pt-0 border-t border-gray-800/80 space-y-2">
-                    <label className="block text-xs font-semibold text-gray-500 pt-3">Executable path</label>
+                  <div className="px-4 py-3.5 space-y-2">
+                    <p className="text-sm text-white">Player location</p>
                     <div className="flex gap-2">
                       <input
                         type="text"
                         value={settings.externalPlayerPath}
                         onChange={(e) => setSettings({ ...settings, externalPlayerPath: e.target.value })}
-                        className="bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none flex-grow focus:border-accent transition min-w-0"
+                        className={`${INPUT} flex-1 min-w-0`}
                         placeholder="C:\Program Files\VideoLAN\VLC\vlc.exe"
                       />
                       <button
@@ -971,76 +658,343 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                           const path = await window.electronAPI.selectFile();
                           if (path) setSettings({ ...settings, externalPlayerPath: path });
                         }}
-                        className="bg-gray-700 hover:bg-gray-600 px-3 py-2 rounded-lg text-white text-sm font-bold transition shrink-0"
+                        className={BTN}
                       >
                         Browse
                       </button>
                     </div>
                   </div>
                 )}
-              </section>
+              </Group>
 
-              <p className="text-[11px] text-gray-500 flex items-start gap-2 px-1">
-                <ScreenShare className="w-3.5 h-3.5 text-gray-600 shrink-0 mt-0.5" />
+              <Group title="Discord">
+                <Row title="Rich Presence" description="Show what you're watching on your Discord profile.">
+                  <Toggle
+                    checked={settings.discordRpcEnabled ?? true}
+                    onChange={(v) => {
+                      setSettings({ ...settings, discordRpcEnabled: v });
+                      window.electronAPI?.setDiscordRpcEnabled?.(v);
+                    }}
+                  />
+                </Row>
+                {(settings.discordRpcEnabled ?? true) && (
+                  <Row title="Status style" description="How the activity appears on your profile.">
+                    <ThemedSelect
+                      value={settings.discordActivityStyle ?? 'watching'}
+                      onChange={(v) => {
+                        setSettings({ ...settings, discordActivityStyle: v });
+                        window.electronAPI?.setDiscordRpcActivityStyle?.(v);
+                      }}
+                      options={DISCORD_ACTIVITY_STYLE_OPTIONS}
+                      className="w-56"
+                      buttonClassName={SELECT}
+                      menuZIndex={450}
+                    />
+                  </Row>
+                )}
+              </Group>
+
+              <p className="flex items-start gap-2 text-xs text-gray-500">
+                <ScreenShare className="w-4 h-4 shrink-0" />
                 <span>
-                  For Discord/OBS, share the <span className="text-gray-400">{settings.appName} Player</span> window
-                  (or the whole screen)—not the main library window.
+                  When screen sharing in Discord or OBS, share the <span className="text-gray-300">{settings.appName} Player</span> window
+                  or your whole screen, not the main window.
                 </span>
               </p>
-
-              <div className="pt-4 border-t border-gray-800 space-y-1">
-                <p className="text-[11px] text-gray-500">
-                  <span className="font-semibold text-gray-400">Kudflix</span> — Playback powered by{' '}
-                  <a href="https://mpv.io" className="text-gray-400 hover:text-gray-200 underline" target="_blank" rel="noreferrer">
-                    mpv
-                  </a>{' '}
-                  (LGPL-2.1)
-                </p>
-                <p className="text-[11px] text-gray-500">
-                  Audio codec engine & player enhancements contributed by{' '}
-                  <a href="https://github.com/LeRubix" className="text-red-500 hover:underline font-semibold" target="_blank" rel="noreferrer">
-                    LeRubix
-                  </a>{' '}
-                  (via{' '}
-                  <a href={REPO_URL} className="text-gray-400 hover:text-gray-200 underline" target="_blank" rel="noreferrer">
-                    Rubflix
-                  </a>)
-                </p>
-                <p className="text-[11px] text-gray-500">
-                  Main repository:{' '}
-                  <a href={FORK_REPO_URL} className="text-gray-400 hover:text-gray-200 underline" target="_blank" rel="noreferrer">
-                    github.com/NekoIsUnavailable/Kudflix
-                  </a>
-                </p>
-              </div>
-
-              <div className="pt-4 mt-2 border-t border-gray-800">
-                <button
-                  type="button"
-                  onClick={() => setShowResetDataConfirm(true)}
-                  className="text-red-500 text-sm hover:underline font-semibold"
-                >
-                  Reset All App Data
-                </button>
-              </div>
-            </div>
+            </>
           )}
 
+          {activeTab === 'profiles' && (
+            editingProfile && showAvatarGrid ? (
+              <Group title={`Choose an avatar for ${editingProfile.name}`}>
+                <div className="p-4">
+                  <div className="grid grid-cols-5 gap-3 mb-4">
+                    {AVATAR_OPTIONS.map((avatar, i) => (
+                      <button
+                        key={avatar}
+                        type="button"
+                        onClick={() => {
+                          const updated = { ...editingProfile, avatar };
+                          setEditingProfile(updated);
+                          const newProfiles = profiles.map((p) => (p.id === updated.id ? updated : p));
+                          setProfiles(newProfiles);
+                          localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
+                          setShowAvatarGrid(false);
+                        }}
+                        className={`aspect-square rounded-md overflow-hidden border-2 transition hover:scale-105 ${editingProfile.avatar === avatar ? 'border-white' : 'border-transparent hover:border-white/40'}`}
+                      >
+                        <img src={avatar} alt={`Avatar ${i + 1}`} className="w-full h-full object-cover" />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={handleCustomAvatarUpload} className={BTN}>
+                      <Upload className="w-4 h-4" /> Upload your own
+                    </button>
+                    <button type="button" onClick={() => setShowAvatarGrid(false)} className={BTN_GHOST}>
+                      Back
+                    </button>
+                  </div>
+                </div>
+              </Group>
+            ) : editingProfile ? (
+              <Group title={profiles.some((p) => p.id === editingProfile.id) ? 'Edit profile' : 'New profile'}>
+                <div className="p-4 space-y-5">
+                  <div className="flex items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setShowAvatarGrid(true)}
+                      className="w-20 h-20 rounded-md overflow-hidden relative group shrink-0"
+                      aria-label="Change avatar"
+                    >
+                      <img src={editingProfile.avatar} className="w-full h-full object-cover" alt="" />
+                      <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                        <Edit2 className="w-5 h-5 text-white" />
+                      </span>
+                    </button>
+                    <div className="flex-1 space-y-3 min-w-0">
+                      <input
+                        type="text"
+                        value={editingProfile.name}
+                        onChange={(e) => setEditingProfile({ ...editingProfile, name: e.target.value })}
+                        className={`${INPUT} w-full`}
+                        aria-label="Profile name"
+                      />
+                      <label className="flex items-center gap-2 text-sm text-gray-400">
+                        Colour
+                        <input
+                          type="color"
+                          value={editingProfile.color}
+                          onChange={(e) => setEditingProfile({ ...editingProfile, color: e.target.value })}
+                          className="w-6 h-6 rounded cursor-pointer border-none bg-transparent"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const exists = profiles.find((p) => p.id === editingProfile.id);
+                        const newProfiles = exists
+                          ? profiles.map((p) => (p.id === editingProfile.id ? editingProfile : p))
+                          : [...profiles, editingProfile];
+                        setProfiles(newProfiles);
+                        localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
+                        setEditingProfile(null);
+                      }}
+                      className={BTN_PRIMARY}
+                    >
+                      Save
+                    </button>
+                    <button type="button" onClick={() => setEditingProfile(null)} className={BTN_GHOST}>
+                      Cancel
+                    </button>
+                    {profiles.find((p) => p.id === editingProfile.id) && profiles.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newProfiles = profiles.filter((p) => p.id !== editingProfile.id);
+                          setProfiles(newProfiles);
+                          localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
+                          if (settings.defaultProfileId === editingProfile.id) {
+                            setSettings({
+                              ...settings,
+                              defaultProfileId: newProfiles[0]?.id ?? null,
+                              skipProfilePicker: newProfiles.length > 0 && settings.skipProfilePicker,
+                            });
+                          }
+                          setEditingProfile(null);
+                        }}
+                        className="ml-auto text-sm font-semibold text-red-400 hover:text-white hover:bg-red-600 border border-red-500/60 rounded px-4 py-1.5 transition"
+                      >
+                        Delete profile
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </Group>
+            ) : (
+              <>
+                <Group title="Profiles">
+                  {profiles.map((p) => {
+                    const isDefault = settings.skipProfilePicker && settings.defaultProfileId === p.id;
+                    return (
+                      <div key={p.id} className="flex items-center gap-3 px-4 py-2.5">
+                        <img src={p.avatar} alt="" className="w-9 h-9 rounded object-cover shrink-0" style={{ backgroundColor: p.color }} />
+                        <span className="text-sm text-white font-semibold flex-1 truncate">{p.name}</span>
+                        {isDefault && <span className="text-xs font-semibold text-gray-400">Opens on startup</span>}
+                        <button type="button" onClick={() => setEditingProfile(p)} className={BTN_GHOST}>
+                          Edit
+                        </button>
+                      </div>
+                    );
+                  })}
+                  <div className="px-4 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProfile({
+                          id: Date.now().toString(),
+                          name: 'New Profile',
+                          color: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
+                          avatar: `./avatars/key${Math.floor(Math.random() * 9) + 1}.jpg`,
+                        })
+                      }
+                      className={BTN_GHOST}
+                    >
+                      <Plus className="w-4 h-4" /> Add profile
+                    </button>
+                  </div>
+                </Group>
+
+                <Group title="Startup">
+                  <Row title="Skip “Who's watching?”" description="Open straight into one profile.">
+                    <Toggle
+                      checked={settings.skipProfilePicker}
+                      onChange={(next) => {
+                        let defaultProfileId = settings.defaultProfileId;
+                        if (next && !defaultProfileId && profiles.length > 0) defaultProfileId = profiles[0].id;
+                        setSettings({ ...settings, skipProfilePicker: next, defaultProfileId });
+                      }}
+                    />
+                  </Row>
+                  {settings.skipProfilePicker && profiles.length > 0 && (
+                    <Row title="Profile to open">
+                      <ThemedSelect
+                        value={settings.defaultProfileId ?? profiles[0].id}
+                        onChange={(v) => setSettings({ ...settings, defaultProfileId: v })}
+                        options={profiles.map((p) => ({ value: p.id, label: p.name }))}
+                        className="w-56"
+                        buttonClassName={SELECT}
+                        menuZIndex={450}
+                      />
+                    </Row>
+                  )}
+                </Group>
+              </>
+            )
+          )}
+
+          {activeTab === 'advanced' && (
+            <>
+              <Group title="Metadata">
+                <div className="px-4 py-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-sm text-white">TMDB API key</p>
+                      <p className="text-xs text-gray-400 mt-0.5">
+                        {isUsingDefaultTmdbApiKey(settings.customTmdbApiKey) && isDefaultTmdbKeyMode
+                          ? 'Using the built-in key. '
+                          : ''}
+                        Get your own free key at{' '}
+                        <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer" className="text-gray-300 underline hover:text-white">
+                          themoviedb.org
+                        </a>
+                        .
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleResetTmdbKey}
+                      disabled={isUsingDefaultTmdbApiKey(settings.customTmdbApiKey) && isDefaultTmdbKeyMode}
+                      className={`${BTN_GHOST} disabled:opacity-40 disabled:pointer-events-none`}
+                    >
+                      Use built-in
+                    </button>
+                  </div>
+                  <input
+                    type={isDefaultTmdbKeyMode && !settings.customTmdbApiKey.trim() ? 'password' : 'text'}
+                    value={tmdbKeyInput}
+                    onFocus={handleTmdbKeyFocus}
+                    onChange={(e) => {
+                      setTmdbKeyInput(e.target.value);
+                      setTmdbKeyError(null);
+                      if (e.target.value.trim() && e.target.value !== DEFAULT_TMDB_KEY_MASK) setIsDefaultTmdbKeyMode(false);
+                    }}
+                    className={`${INPUT} w-full font-mono`}
+                    placeholder="Paste your TMDB API key"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {tmdbKeyError && <p className="text-xs text-red-400">{tmdbKeyError}</p>}
+                </div>
+              </Group>
+
+              <Group title="Danger zone">
+                <Row title="Reset all app data" description="Erases settings, profiles, history, lists and library data.">
+                  <button
+                    type="button"
+                    onClick={() => setShowResetDataConfirm(true)}
+                    className="text-sm font-semibold text-red-400 hover:text-white hover:bg-red-600 border border-red-500/60 rounded px-3 py-1.5 transition"
+                  >
+                    Reset
+                  </button>
+                </Row>
+              </Group>
+            </>
+          )}
+
+          {activeTab === 'about' && (
+            <>
+              <Group title="Version">
+                <Row
+                  title={`${settings.appName} ${appVersion}`}
+                  description={
+                    appUpdateInfo?.status === 'update' && appUpdateInfo.latestVersion
+                      ? `Version ${appUpdateInfo.latestVersion} is available.`
+                      : appUpdateInfo?.status === 'current'
+                        ? "You're up to date."
+                        : undefined
+                  }
+                >
+                  {appUpdateInfo?.status === 'update' && appUpdateInfo.latestVersion ? (
+                    <a href={appUpdateInfo.releaseUrl ?? REPO_URL} target="_blank" rel="noreferrer" className={BTN_PRIMARY}>
+                      Get update
+                    </a>
+                  ) : (
+                    <a href={REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
+                      Release notes
+                    </a>
+                  )}
+                </Row>
+              </Group>
+
+              <Group title="Credits">
+                <div className="px-4 py-3.5 space-y-2 text-sm text-gray-400">
+                  <p>
+                    Playback powered by{' '}
+                    <a href="https://mpv.io" target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">mpv</a> (LGPL-2.1).
+                  </p>
+                  <p>
+                    Audio engine and player enhancements by{' '}
+                    <a href="https://github.com/LeRubix" target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">LeRubix</a>{' '}
+                    via <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">Rubflix</a>.
+                  </p>
+                  <p>
+                    Source:{' '}
+                    <a href={FORK_REPO_URL} target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">
+                      github.com/NekoIsUnavailable/Kudflix
+                    </a>
+                  </p>
+                </div>
+              </Group>
+            </>
+          )}
+            </motion.div>
           </div>
 
-          {/* Action Footer */}
-          <div className="shrink-0 border-t border-gray-800 px-8 py-4 flex justify-end bg-[#181818]">
-            <button 
-              onClick={handleSave}
-              className="flex items-center gap-2 bg-accent text-white font-bold py-3 px-8 rounded-lg shadow-lg hover:shadow-accent/20 hover:scale-105 active:scale-95 transition-all"
-            >
-              <Save className="w-5 h-5" />
-              Apply Changes
+          {/* Footer */}
+          <div className="shrink-0 flex items-center justify-end gap-2 px-8 py-4 border-t border-white/10">
+            <button type="button" onClick={handleClose} className={BTN_GHOST}>
+              Cancel
+            </button>
+            <button type="button" onClick={handleSave} className={`${BTN_PRIMARY} px-6`}>
+              Save
             </button>
           </div>
         </div>
-      </div>
-      </div>
+      </motion.div>
     </div>
     <ConfirmDialog
       open={showResetDataConfirm}
@@ -1059,3 +1013,75 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
     </>
   );
 }
+
+// ---- Building blocks: every setting uses these, so they all look alike ----
+
+const INPUT =
+  'bg-black/40 border border-white/15 rounded px-3 py-1.5 text-sm text-white outline-none focus:border-white/60 transition';
+const SELECT = 'px-3 py-1.5 bg-black/40 border-white/15 text-sm w-full';
+const BTN =
+  'inline-flex items-center gap-2 rounded px-3 py-1.5 text-sm font-semibold text-white bg-white/10 hover:bg-white/20 disabled:opacity-50 transition';
+const BTN_GHOST =
+  'inline-flex items-center gap-2 rounded px-3 py-1.5 text-sm font-semibold text-gray-300 hover:text-white hover:bg-white/10 transition';
+const BTN_PRIMARY =
+  'inline-flex items-center justify-center gap-2 rounded px-4 py-1.5 text-sm font-bold text-black bg-white hover:bg-white/85 transition';
+
+function Group({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">{title}</h4>
+      <div className="rounded-md bg-white/[0.03] border border-white/[0.08] divide-y divide-white/[0.08]">{children}</div>
+    </section>
+  );
+}
+
+function Row({ title, description, disabled = false, children }: { title: string; description?: string; disabled?: boolean; children?: React.ReactNode }) {
+  return (
+    <div className={`flex items-center justify-between gap-6 px-4 py-3.5 ${disabled ? 'opacity-40 pointer-events-none' : ''}`} aria-disabled={disabled || undefined}>
+      <div className="min-w-0">
+        <p className="text-sm text-white">{title}</p>
+        {description && <p className="text-xs text-gray-400 mt-0.5 truncate" title={description}>{description}</p>}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+
+function Toggle({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`relative w-10 h-[22px] rounded-full transition-colors ${checked ? 'bg-accent' : 'bg-white/20'}`}
+    >
+      <span className={`absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[18px]' : ''}`} />
+    </button>
+  );
+}
+
+function Slider({
+  value, min, max, step, format, onChange,
+}: { value: number; min: number; max: number; step: number; format: (v: number) => string; onChange: (v: number) => void }) {
+  return (
+    <div className="flex items-center gap-3 w-56">
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="flex-1 accent-accent"
+      />
+      <span className="w-11 text-right text-sm text-gray-300 tabular-nums">{format(value)}</span>
+    </div>
+  );
+}
+
+const normFolder = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+const samePath = (a: string, b: string) => normFolder(a) === normFolder(b);
+/** True when `child` is strictly inside `parent`. */
+const isInside = (child: string, parent: string) => normFolder(child).startsWith(`${normFolder(parent)}/`);
+const folderName = (p: string) => `"${p.split(/[/\\]/).filter(Boolean).pop() ?? p}"`;

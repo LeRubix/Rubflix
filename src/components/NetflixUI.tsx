@@ -1,9 +1,11 @@
-import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
+import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, memo } from 'react';
+import { useResolution, resolutionBadge, describeResolution } from '../utils/mediaCache';
 import { createPortal } from 'react-dom';
 import { Play, ChevronLeft, ChevronRight, X, Edit2, Save, Shuffle, FolderOpen, Eye, EyeOff, MoreVertical, BookmarkPlus } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   formatTmdbGenres,
+  fetchPersonImdbId,
   getCachedEpisodeMeta,
   onTmdbEpisodeRetry,
   resolveEpisodeNumbers,
@@ -11,7 +13,8 @@ import {
   prefetchEpisodeMetaBatch,
   scheduleTmdbRetries,
   tmdbArtwork,
-  tmdbMatchLabel,
+  reviewScore,
+  type TMDBResult,
   type TMDBEpisodeMeta,
 } from '../utils/tmdb';
 import { enrichEpisodesBatch } from '../utils/libraryLoader';
@@ -30,6 +33,7 @@ import {
   isSeriesWatched,
   isSeasonWatched,
   matchesGridWatchedFilter,
+  type GridWatchedFilter,
   setManualWatched,
   setSeriesWatched,
   setEpisodesWatched,
@@ -37,8 +41,13 @@ import {
 import { UserListsMenu, VideoCardListButton } from './UserListsMenu';
 import { UserListGridModal } from './UserListGridModal';
 import { listKindForVideo } from '../utils/userLists';
-import { ThemedSelect, GRID_SORT_OPTIONS, GRID_FILTER_OPTIONS } from './ThemedSelect';
+import { ThemedSelect, GRID_FILTER_OPTIONS } from './ThemedSelect';
+import { SortControl } from './SortControl';
 import { ConfirmDialog } from './ConfirmDialog';
+import { sortVideos, getItemSize, formatFileSize, type SortField, type SortState } from '../utils/sorting';
+
+const GRID_SORT_FIELDS: SortField[] = ['title', 'year', 'added', 'length', 'size'];
+
 import { recordWatchHistoryFromMark } from '../utils/watchHistory';
 
 // --- Types ---
@@ -51,6 +60,8 @@ export interface LocalFile {
   thumbnail?: string;
   duration?: number;
   dateModified?: number;
+  /** File size in bytes (from the library scan). */
+  size?: number;
   localPoster?: string | null;
   localFanart?: string | null;
   localNfoContent?: string | null;
@@ -84,6 +95,112 @@ function getExplorerPath(video: LocalFile): string | null {
   return video.path;
 }
 
+/**
+ * Letterboxd film page. Letterboxd resolves /tmdb/<id>/ to the film, which is
+ * exact; without a TMDB match fall back to a title + year search.
+ */
+function letterboxdUrl(video: LocalFile, tmdb: { movieId?: number; year?: string | null } | null): string {
+  if (tmdb?.movieId) return `https://letterboxd.com/tmdb/${tmdb.movieId}/`;
+  const year = video.meta?.year || tmdb?.year || '';
+  const q = `${getDisplayTitle(video)} ${year}`.trim();
+  return `https://letterboxd.com/search/films/${encodeURIComponent(q)}/`;
+}
+
+/** Letterboxd's three dots, spaced apart: overlapping made the orange one look raised. */
+function LetterboxdIcon() {
+  return (
+    <svg width="32" height="10" viewBox="0 0 32 10" className="block" aria-hidden>
+      <circle cx="5" cy="5" r="5" fill="#FF8000" />
+      <circle cx="16" cy="5" r="5" fill="#00E054" />
+      <circle cx="27" cy="5" r="5" fill="#40BCF4" />
+    </svg>
+  );
+}
+
+/** IMDb page when TMDB knows it, else the TMDB page, else an IMDb name search. */
+async function openPersonPage(name: string, personId?: number) {
+  let url: string;
+  if (personId) {
+    const imdbId = await fetchPersonImdbId(personId);
+    url = imdbId ? `https://www.imdb.com/name/${imdbId}/` : `https://www.themoviedb.org/person/${personId}`;
+  } else {
+    url = `https://www.imdb.com/find/?s=nm&q=${encodeURIComponent(name)}`;
+  }
+  window.open(url, '_blank', 'noreferrer');
+}
+
+function PersonLink({ name, personId }: { name: string; personId?: number }) {
+  return (
+    <button
+      type="button"
+      title={`Open ${name} on IMDb`}
+      onClick={() => void openPersonPage(name, personId)}
+      className="text-gray-300 hover:text-white hover:underline underline-offset-2 text-left"
+    >
+      {name}
+    </button>
+  );
+}
+
+/** Comma-separated PersonLinks; ids line up with names when TMDB gave them. */
+function PeopleList({ names, ids }: { names: string[]; ids?: number[] }) {
+  return (
+    <span className="text-gray-300">
+      {names.map((name, i) => (
+        <span key={`${name}-${i}`}>
+          {i > 0 && ', '}
+          <PersonLink name={name} personId={ids?.length === names.length ? ids[i] : undefined} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** Average review score as "7.8/10", with its source on hover. */
+/** Inline facts (year, runtime, rating...) separated by dots; empty entries are skipped. */
+function MetaList({ items }: { items: React.ReactNode[] }) {
+  const shown = items.filter((item) => item !== false && item !== null && item !== undefined && item !== '' && item !== 0);
+  return (
+    <>
+      {shown.map((item, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span aria-hidden className="-mx-0.5 text-gray-600">&bull;</span>}
+          {item}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+/** 4K / HD / SD badge from the file's real resolution; hovering widens it to show the exact size. */
+function ResolutionBadge({ path }: { path: string | undefined }) {
+  const res = useResolution(path);
+  if (!res) return null;
+  return (
+    <span
+      className="group/res inline-flex items-center border border-gray-600 hover:border-gray-400 px-1.5 py-0.5 rounded text-xs cursor-default transition-colors"
+      aria-label={`${resolutionBadge(res)}, ${describeResolution(res)}`}
+    >
+      {resolutionBadge(res)}
+      <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-all duration-300 ease-out group-hover/res:max-w-[12rem] group-hover/res:opacity-100">
+        <span className="pl-1.5 text-gray-300">{describeResolution(res)}</span>
+      </span>
+    </span>
+  );
+}
+
+function ReviewScore({ tmdb, className = '' }: { tmdb: TMDBResult | null | undefined; className?: string }) {
+  const score = reviewScore(tmdb);
+  if (!score) return null;
+  const source = tmdb?.provider === 'anilist' ? 'AniList' : 'TMDB';
+  return (
+    <span className={className} title={`Average ${source} user rating`}>
+      {score}
+      <span className="opacity-60">/10</span>
+    </span>
+  );
+}
+
 // --- Thumbnail title with Bebas Neue + adaptive contrast ---
 function ThumbnailTitle({ title, imageSrc, className = '' }: { title: string; imageSrc?: string; className?: string }) {
   const brightness = useImageBrightness(imageSrc);
@@ -108,24 +225,7 @@ function ThumbnailTitle({ title, imageSrc, className = '' }: { title: string; im
 }
 
 // --- Grid View Modal ---
-type GridSort = 'az' | 'za' | 'year-new' | 'year-old' | 'recent' | 'duration-short' | 'duration-long';
-type GridFilter = 'all' | 'unwatched' | 'watched';
-
-function getSortTitle(video: LocalFile) {
-  return (video.meta?.title || video.name).toLowerCase();
-}
-
-function getSortYear(video: LocalFile) {
-  const y = video.meta?.year;
-  return y ? parseInt(y, 10) || 0 : 0;
-}
-
-function getSortDuration(video: LocalFile): number {
-  if (video.isFolder && video.folderFiles?.length) {
-    return video.folderFiles.reduce((sum, ep) => sum + (ep.duration ?? 0), 0);
-  }
-  return video.duration ?? 0;
-}
+type GridFilter = GridWatchedFilter;
 
 export function GridViewModal({
   title,
@@ -152,7 +252,7 @@ export function GridViewModal({
   mediaType?: 'movie' | 'tv';
   watchedIndicatorMode?: Settings['watchedIndicatorMode'];
 }) {
-  const [sort, setSort] = useState<GridSort>('az');
+  const [sort, setSort] = useState<SortState>({ field: 'title', dir: 'asc' });
   const [filter, setFilter] = useState<GridFilter>('all');
 
   const sortedVideos = useMemo(() => {
@@ -164,25 +264,7 @@ export function GridViewModal({
       );
     }
 
-    if (!sortable) return list;
-    switch (sort) {
-      case 'az':
-        return list.sort((a, b) => getSortTitle(a).localeCompare(getSortTitle(b)));
-      case 'za':
-        return list.sort((a, b) => getSortTitle(b).localeCompare(getSortTitle(a)));
-      case 'year-new':
-        return list.sort((a, b) => getSortYear(b) - getSortYear(a));
-      case 'year-old':
-        return list.sort((a, b) => getSortYear(a) - getSortYear(b));
-      case 'recent':
-        return list.sort((a, b) => (b.dateModified ?? 0) - (a.dateModified ?? 0));
-      case 'duration-short':
-        return list.sort((a, b) => getSortDuration(a) - getSortDuration(b));
-      case 'duration-long':
-        return list.sort((a, b) => getSortDuration(b) - getSortDuration(a));
-      default:
-        return list;
-    }
+    return sortable ? sortVideos(list, sort.field, sort.dir) : list;
   }, [videos, sort, sortable, filter, activeProfileId, mediaType, progresses]);
 
   const playRandom = () => {
@@ -226,14 +308,7 @@ export function GridViewModal({
           {(sortable || showRandomPlay || activeProfileId) && (
             <div className="flex items-center gap-4 px-10 pb-6 shrink-0 flex-wrap">
               {sortable && (
-                <ThemedSelect
-                  value={sort}
-                  onChange={setSort}
-                  options={GRID_SORT_OPTIONS}
-                  className="w-auto"
-                  buttonClassName="w-auto min-w-[10rem]"
-                  menuZIndex={550}
-                />
+                <SortControl fields={GRID_SORT_FIELDS} value={sort} onChange={setSort} menuZIndex={550} />
               )}
               {activeProfileId && (
                 <ThemedSelect
@@ -618,6 +693,7 @@ export function DetailModal({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
+        data-detail-modal
         className="fixed inset-0 z-[200] bg-black/80 flex flex-col items-center pt-10 px-4 overflow-y-auto"
         // The navbar's window-drag region sits under this dialog; drag regions
         // ignore stacking, so without this the top of the close button (and
@@ -751,19 +827,33 @@ export function DetailModal({
           <div className="p-10 flex flex-col md:flex-row gap-12">
             <div className="flex-1">
               <div className="flex items-center gap-3 text-sm text-gray-400 font-semibold mb-6 flex-wrap">
-                {!useLocalOnly && tmdb && (
-                  <span className="text-green-400">{tmdbMatchLabel(tmdb)}</span>
+                <MetaList
+                  items={[
+                    (video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
+                      <span>{video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined)}</span>
+                    ),
+                    video.isFolder && episodeCount > 0 && (
+                      <span>{episodeCount} {episodeCount === 1 ? 'Episode' : 'Episodes'}</span>
+                    ),
+                    !video.isFolder && video.duration != null && video.duration > 0 && (
+                      <span>{formatDurationShort(video.duration)}</span>
+                    ),
+                    !useLocalOnly && reviewScore(tmdb) && <ReviewScore tmdb={tmdb} />,
+                  ]}
+                />
+                <ResolutionBadge path={video.isFolder ? video.folderFiles?.[0]?.path : video.path} />
+                {!video.isFolder && (
+                  <a
+                    href={letterboxdUrl(video, useLocalOnly ? null : tmdb)}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Open in Letterboxd"
+                    aria-label="Open in Letterboxd"
+                    className="ml-auto flex items-center rounded-full border border-gray-600 px-2 py-1.5 opacity-80 hover:opacity-100 hover:border-gray-400 transition"
+                  >
+                    <LetterboxdIcon />
+                  </a>
                 )}
-                {(video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
-                  <span>{video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined)}</span>
-                )}
-                {video.isFolder && episodeCount > 0 && (
-                  <span>{episodeCount} {episodeCount === 1 ? 'Episode' : 'Episodes'}</span>
-                )}
-                {!video.isFolder && video.duration != null && video.duration > 0 && (
-                  <span>{formatDurationShort(video.duration)}</span>
-                )}
-                <span className="border border-gray-600 px-1.5 py-0.5 rounded text-xs">HD</span>
               </div>
               {isEditing ? (
                 <div className="space-y-4 mb-8">
@@ -1007,25 +1097,6 @@ export function DetailModal({
             </div>
             
             <div className="w-full md:w-1/3 text-sm text-gray-400 space-y-6">
-              <div>
-                <span className="text-gray-500 block mb-1">File Path:</span>
-                <div className="flex items-start gap-2 bg-black/20 p-2 rounded">
-                  <div className="text-gray-300 break-all font-mono text-xs flex-1 min-w-0">
-                    {getExplorerPath(video) ?? video.path}
-                  </div>
-                  {getExplorerPath(video) && (
-                    <button
-                      type="button"
-                      onClick={() => window.electronAPI?.showInExplorer?.(getExplorerPath(video)!)}
-                      className="flex-shrink-0 p-1.5 rounded hover:bg-white/10 text-gray-400 hover:text-white transition"
-                      aria-label="Show in file explorer"
-                      title="Show in file explorer"
-                    >
-                      <FolderOpen className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
               {(formatTmdbGenres(useLocalOnly ? null : tmdb, video.meta?.genre) ||
                 (video.isFolder ? 'Series' : 'Local Media')) && (
                 <div>
@@ -1039,19 +1110,19 @@ export function DetailModal({
               {!useLocalOnly && !video.isFolder && tmdb?.director && (
                 <div>
                   <span className="text-gray-500 block mb-1">Director:</span>
-                  <span className="text-gray-300">{tmdb.director}</span>
+                  <PeopleList names={[tmdb.director]} ids={tmdb.directorId ? [tmdb.directorId] : undefined} />
                 </div>
               )}
               {!useLocalOnly && video.isFolder && tmdb?.creators && tmdb.creators.length > 0 && (
                 <div>
                   <span className="text-gray-500 block mb-1">Created by:</span>
-                  <span className="text-gray-300">{tmdb.creators.join(', ')}</span>
+                  <PeopleList names={tmdb.creators} ids={tmdb.creatorIds} />
                 </div>
               )}
               {!useLocalOnly && tmdb?.cast && tmdb.cast.length > 0 && (
                 <div>
                   <span className="text-gray-500 block mb-1">Cast:</span>
-                  <span className="text-gray-300">{tmdb.cast.join(', ')}</span>
+                  <PeopleList names={tmdb.cast} ids={tmdb.castIds} />
                 </div>
               )}
               {(video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
@@ -1084,6 +1155,31 @@ export function DetailModal({
                   </span>
                 </div>
               )}
+              <div>
+                <span className="text-gray-500 block mb-1">File Path:</span>
+                <div className="flex items-start gap-2 bg-black/20 p-2 rounded">
+                  <div className="text-gray-300 break-all font-mono text-xs flex-1 min-w-0">
+                    {getExplorerPath(video) ?? video.path}
+                  </div>
+                  {getExplorerPath(video) && (
+                    <button
+                      type="button"
+                      onClick={() => window.electronAPI?.showInExplorer?.(getExplorerPath(video)!)}
+                      className="flex-shrink-0 p-1.5 rounded hover:bg-white/10 text-gray-400 hover:text-white transition"
+                      aria-label="Show in file explorer"
+                      title="Show in file explorer"
+                    >
+                      <FolderOpen className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {getItemSize(video) > 0 && (
+                <div>
+                  <span className="text-gray-500 block mb-1">{video.isFolder ? 'Folder Size:' : 'File Size:'}</span>
+                  <span className="text-gray-300">{formatFileSize(getItemSize(video))}</span>
+                </div>
+              )}
             </div>
           </div>
         </motion.div>
@@ -1108,7 +1204,7 @@ export function DetailModal({
 }
 
 // --- Video Card (Hover Jawlet) ---
-export function VideoCard({
+function VideoCardImpl({
   video,
   onPlay,
   onInfo,
@@ -1268,7 +1364,10 @@ export function VideoCard({
               <div className="flex justify-between items-center">
                 <div className="flex gap-2">
                   <button onClick={(e) => { e.stopPropagation(); onPlay(video.isFolder ? video : playTarget); }} className="w-8 h-8 bg-white rounded-full flex items-center justify-center hover:bg-gray-200 transition">
-                    <Play className="w-4 h-4 fill-black text-black ml-0.5" />
+                    {/* Centroid of the triangle sits at the circle's centre (lucide's Play is drawn off-centre). */}
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden>
+                      <path d="M8.5 5.2v13.6a1 1 0 0 0 1.52.85l10.5-6.8a1 1 0 0 0 0-1.7l-10.5-6.8A1 1 0 0 0 8.5 5.2z" fill="black" />
+                    </svg>
                   </button>
                   <VideoCardListButton
                     video={video}
@@ -1281,23 +1380,22 @@ export function VideoCard({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-white font-semibold flex-wrap">
-                {!useLocalOnly && tmdb && (
-                  <span className="text-green-400">{tmdbMatchLabel(tmdb)}</span>
-                )}
-                {(video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
-                  <span className="text-gray-400">{video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined)}</span>
-                )}
-                {video.isFolder && video.folderFiles && video.folderFiles.length > 0 && (
-                  <span className="text-gray-400">{video.folderFiles.length} Episodes</span>
-                )}
-                {video.isFolder && folderTotalRuntime > 0 && (
-                  <span className="text-gray-400">{formatDurationShort(folderTotalRuntime)}</span>
-                )}
-                {!video.isFolder && video.duration != null && video.duration > 0 && (
-                  <span className="text-gray-400">{formatDurationShort(video.duration)}</span>
-                )}
-                <span className="border border-gray-600 px-1 rounded text-gray-400">HD</span>
+              <div className="flex items-center gap-2 text-xs text-gray-400 font-semibold flex-wrap">
+                <MetaList
+                  items={[
+                    (video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
+                      <span>{video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined)}</span>
+                    ),
+                    video.isFolder && video.folderFiles && video.folderFiles.length > 0 && (
+                      <span>{video.folderFiles.length} {video.folderFiles.length === 1 ? 'Episode' : 'Episodes'}</span>
+                    ),
+                    video.isFolder && folderTotalRuntime > 0 && <span>{formatDurationShort(folderTotalRuntime)}</span>,
+                    !video.isFolder && video.duration != null && video.duration > 0 && (
+                      <span>{formatDurationShort(video.duration)}</span>
+                    ),
+                    !useLocalOnly && reviewScore(tmdb) && <ReviewScore tmdb={tmdb} />,
+                  ]}
+                />
               </div>
               <div className="text-xs text-white font-bold line-clamp-2">
                 {getDisplayTitle(video)}
@@ -1314,6 +1412,9 @@ export function VideoCard({
     </div>
   );
 }
+
+/** Memoized: grids re-render often (filters, progress); unchanged cards skip work. */
+export const VideoCard = memo(VideoCardImpl);
 
 function Top10RankNumber({ rank }: { rank: number }) {
   const isOne = rank === 1;

@@ -5,11 +5,11 @@ import {
   mergeEnrichedFiles,
   buildOptimizedEnrichQueue,
 } from './utils/libraryLoader';
-import { scanAllFolders, diffLibrary, mergeLibrarySync, pruneRemovedPaths } from './utils/librarySync';
+import { scanAllFolders, diffLibrary, mergeLibrarySync, pruneRemovedPaths, isUnderAnyRoot } from './utils/librarySync';
 import { runInitialScanOnce, resetScanSession } from './utils/scanSession';
-import { Play, Info, FolderSearch, Settings as SettingsIcon, Search, History, Volume2, VolumeX } from 'lucide-react';
+import { Play, Info, FolderSearch, Settings as SettingsIcon, Search, Volume2, VolumeX } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ContentRow, DetailModal } from './components/NetflixUI';
 import type { LocalFile } from './components/NetflixUI';
 import {
@@ -26,6 +26,8 @@ import { getShowSkipSettings } from './utils/showSkip';
 import { loadSettings, saveSettings } from './utils/settings';
 import { StartupScreen } from './components/StartupScreen';
 import { ProfilesScreen } from './components/ProfilesScreen';
+import { ProfileMenu } from './components/ProfileMenu';
+import { StatsOverlay } from './components/StatsOverlay';
 import { SearchOverlay } from './components/SearchOverlay';
 import {
   buildSeriesFolders,
@@ -70,6 +72,25 @@ import { WatchHistoryOverlay } from './components/WatchHistoryOverlay';
 import { cancelEnrich } from './utils/enrichCancel';
 import { releaseVideoForPath } from './utils/thumbnail';
 import { appendWatchHistory, episodeCodeFromFile } from './utils/watchHistory';
+import { takePlayback } from './utils/playbackTracker';
+import { buildRecommendations } from './utils/recommendations';
+import { useWatchHistory } from './hooks/useWatchHistory';
+
+/** Writes the watch-history entry for a file the player has just left. */
+function logPlayback(profileId: string, video: LocalFile, exit: PlayerExitPayload | null) {
+  const played = takePlayback(video.path);
+  if (!played) return;
+  void appendWatchHistory(
+    profileId,
+    video,
+    {
+      position: exit?.position ?? played.position,
+      duration: exit?.duration || played.duration,
+      watchedSeconds: played.watchedSeconds,
+    },
+    episodeCodeFromFile(video),
+  );
+}
 import { OnlineWatchView } from './components/OnlineWatchView';
 import kudLogo from './assets/logo.png';
 
@@ -109,8 +130,10 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'general' | 'library' | 'personalization' | 'profiles' | 'advanced'>('general');
+  const [showStats, setShowStats] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('library');
   const [settings, setSettings] = useState(loadSettings);
+  const hasWallpaper = Boolean(settings.wallpaperPath);
   const [headerIconUrl, setHeaderIconUrl] = useState<string | null>(kudLogo);
 
   const enrichGenRef = useRef(0);
@@ -202,6 +225,7 @@ export default function App() {
           localFanart: f.localFanart,
           localNfoContent: f.localNfoContent,
           mtimeMs: f.dateModified,
+          size: f.size,
         },
         category: f.category as 'movie' | 'tv',
       }));
@@ -243,9 +267,11 @@ export default function App() {
       const formattedPath = wp.startsWith('file://')
         ? wp
         : `file:///${wp.replace(/\\/g, '/')}`;
-      document.documentElement.style.setProperty('--theme-wallpaper', `url('${formattedPath}')`);
+      document.documentElement.style.setProperty('--theme-wallpaper', `url("${encodeURI(formattedPath).replace(/#/g, '%23')}")`);
+      document.documentElement.classList.add('has-wallpaper');
     } else {
       document.documentElement.style.removeProperty('--theme-wallpaper');
+      document.documentElement.classList.remove('has-wallpaper');
     }
     
     if (prevTmdbKeyRef.current !== settings.customTmdbApiKey) {
@@ -280,12 +306,13 @@ export default function App() {
   }, [settings.appIcon]);
 
   useEffect(() => {
-    window.electronAPI?.updateLibraryWatch?.([
-      ...settings.movieFolders,
-      ...settings.tvFolders,
-      ...(settings.animeFolders || []),
-    ]);
-  }, [settings.movieFolders, settings.tvFolders, settings.animeFolders]);
+    // No watcher at all when auto-sync is off; it would only cost disk handles.
+    window.electronAPI?.updateLibraryWatch?.(
+      settings.autoSyncLibrary
+        ? [...settings.movieFolders, ...settings.tvFolders, ...(settings.animeFolders || [])]
+        : [],
+    );
+  }, [settings.movieFolders, settings.tvFolders, settings.animeFolders, settings.autoSyncLibrary]);
 
   const refreshVideoFromLibrary = (file: LocalFile): LocalFile => {
     const meta = resolveFileMeta(
@@ -357,7 +384,8 @@ export default function App() {
   }, []);
 
   const scanLibrary = useCallback(async (incremental = false) => {
-    const hasFolders = settings.movieFolders.length > 0 || settings.tvFolders.length > 0;
+    const hasFolders =
+      settings.movieFolders.length > 0 || settings.tvFolders.length > 0 || (settings.animeFolders?.length ?? 0) > 0;
     if (!hasFolders) return;
 
     if (!window.electronAPI) {
@@ -370,7 +398,7 @@ export default function App() {
       const gen = ++enrichGenRef.current;
 
       try {
-        const { basicFiles, enrichQueue } = await scanAllFolders(settings);
+        const { basicFiles, enrichQueue, offlineRoots } = await scanAllFolders(settings);
         const priorityPaths = getInProgressPaths(activeProfileRef.current);
 
         if (incremental) {
@@ -379,7 +407,8 @@ export default function App() {
             if (diff.added.length === 0 && diff.removedPaths.length === 0) {
               return prev;
             }
-            pruneRemovedPaths(diff.removedPaths);
+            // Files on an unavailable drive are hidden but their progress is kept.
+            pruneRemovedPaths(diff.removedPaths.filter((p) => !isUnderAnyRoot(p, offlineRoots)));
             const merged = mergeLibrarySync(prev, diff.added, diff.removedPaths);
             const addedPaths = new Set(diff.added.map((f) => f.path));
             const newEnrichQueue = enrichQueue.filter((item) => addedPaths.has(item.file.path));
@@ -505,15 +534,24 @@ export default function App() {
 
     let onlineThumbnail = resolveOnlineImage(video);
 
-    if (!onlineThumbnail) {
-      const root = getSeriesRootFromFile(video) || getSeriesRoot(video.relativePath);
-      if (root) {
-        const parent = allKnown.find(
-          (f) => f.isFolder && (f.relativePath === root || f.folderName === root || f.path === `folder://${root}`)
-        );
-        onlineThumbnail = resolveOnlineImage(parent);
-      }
-    }
+    const seriesRoot = getSeriesRootFromFile(video) || getSeriesRoot(video.relativePath);
+    const seriesParent = seriesRoot
+      ? allKnown.find(
+          (f) => f.isFolder && (f.relativePath === seriesRoot || f.folderName === seriesRoot || f.path === `folder://${seriesRoot}`)
+        )
+      : undefined;
+    if (!onlineThumbnail) onlineThumbnail = resolveOnlineImage(seriesParent);
+
+    // Discord presence: the film's year and an IMDb link (the show's, for episodes).
+    const isEpisode = Boolean(seriesRoot);
+    const ownMeta = getCachedForVideo(video);
+    const imdbSource = isEpisode && seriesParent ? getCachedForVideo(seriesParent) : ownMeta;
+    const year = isEpisode ? undefined : video.meta?.year || ownMeta?.year || undefined;
+    const imdbUrl = imdbSource?.imdbId
+      ? `https://www.imdb.com/title/${imdbSource.imdbId}/`
+      : !isEpisode
+        ? `https://www.imdb.com/find/?s=tt&q=${encodeURIComponent(`${getPlayerDisplayTitle(video)} ${year ?? ''}`.trim())}`
+        : undefined;
 
     return {
       path: video.path,
@@ -523,6 +561,8 @@ export default function App() {
       profileId: activeProfile,
       startTime,
       outroSkipSeconds: outroSkipSeconds > 0 ? outroSkipSeconds : undefined,
+      year: year ? String(year) : undefined,
+      imdbUrl,
       prev: prev
         ? {
             path: prev.path,
@@ -565,6 +605,9 @@ export default function App() {
 
     const session = buildSession(target, opts);
     if (!session || !window.electronAPI?.playerStart) return;
+    // Next / previous episode: the file being left gets its history entry now.
+    const leaving = playingVideoRef.current;
+    if (leaving && activeProfile && leaving.path !== target.path) logPlayback(activeProfile, leaving, null);
     playingVideoRef.current = target;
     setPlayingVideo(target);
     window.electronAPI.playerStart(session);
@@ -621,6 +664,23 @@ export default function App() {
     setInfoInitialSubfolder(undefined);
   }, []);
 
+  // Escape closes the info modal (and only that, if search is open behind it).
+  useEffect(() => {
+    if (!infoVideo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.documentElement.classList.contains('playing')) return;
+      // Let the modal's own text fields (metadata editing) use Escape; the search
+      // box behind the modal can still have focus, so it doesn't count.
+      const t = e.target as HTMLElement | null;
+      const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+      if (typing && t.closest('[data-detail-modal]')) return;
+      closeInfo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [infoVideo, closeInfo]);
+
   // Keep handlers fresh for the IPC listeners below without re-subscribing
   const playerHandlersRef = useRef({ handlePlayVideo, files });
   playerHandlersRef.current = { handlePlayVideo, files };
@@ -639,9 +699,7 @@ export default function App() {
           setManualWatched(activeProfile, payload.path, true);
           setWatchedTick((t) => t + 1);
         }
-        if (payload && watchedFile && payload.path === watchedFile.path) {
-          void appendWatchHistory(activeProfile, watchedFile, payload, episodeCodeFromFile(watchedFile));
-        }
+        if (watchedFile) logPlayback(activeProfile, watchedFile, payload?.path === watchedFile.path ? payload : null);
       }
     });
 
@@ -762,6 +820,21 @@ export default function App() {
     pruneLists(activeProfile, valid);
   }, [activeProfile, movies, folders, files.length, loading, librarySyncing, hasLibrary]);
 
+  const watchHistory = useWatchHistory(activeProfile);
+  // Recomputed when history, progress or cached metadata changes; cheap (local only).
+  const recommendations = useMemo(
+    () => buildRecommendations(movies, folders, watchHistory, progresses, activeProfile),
+    [movies, folders, watchHistory, progresses, activeProfile, watchedTick, tmdbCacheTick],
+  );
+
+  const activeProfileInfo = useMemo(() => {
+    const profiles = JSON.parse(localStorage.getItem('netflix_profiles') || '[]') as { id: string; name?: string; avatar?: string }[];
+    const p = profiles.find((x) => x.id === activeProfile);
+    const avatar =
+      !p?.avatar || p.avatar.includes('api.dicebear.com') || p.avatar.includes('./avatars/avatar') ? './avatars/key1.jpg' : p.avatar;
+    return { avatar, name: p?.name };
+  }, [activeProfile]);
+
   // Dynamic Hero Banner
   const [featuredIndex, setFeaturedIndex] = useState(0);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
@@ -787,10 +860,13 @@ export default function App() {
 
     const timer = setTimeout(async () => {
       if (gen !== tmdbPrefetchGenRef.current) return;
-      prefetchTMDBCatalog([...movies, ...seriesFolders], priority, 80);
+      // Whole library: recommendations need every title's genres and credits.
+      // Both passes skip anything already cached, so after the first run they
+      // make no requests; the shared rate limiter paces the first run.
+      prefetchTMDBCatalog([...movies, ...seriesFolders], priority, Infinity);
       await new Promise((r) => setTimeout(r, 4000));
       if (gen !== tmdbPrefetchGenRef.current) return;
-      await prefetchTMDBDetailsCatalog([...movies, ...seriesFolders], priority, 40);
+      await prefetchTMDBDetailsCatalog([...movies, ...seriesFolders], priority, Infinity);
       if (gen === tmdbPrefetchGenRef.current) {
         setTmdbCacheTick((t) => t + 1);
       }
@@ -846,7 +922,7 @@ export default function App() {
   return (
     // @ts-ignore - zoom works in electron
     <div 
-      className="text-white selection:bg-accent selection:text-white pb-20 flex flex-col min-h-screen bg-[#141414] overflow-x-hidden relative" 
+      className={`text-white selection:bg-accent selection:text-white pb-20 flex flex-col min-h-screen ${hasWallpaper ? '' : 'bg-[#141414]'} overflow-x-hidden relative`} 
       style={{ zoom: settings.uiScale, minHeight: `${100 / settings.uiScale}vh` }}
     >
       
@@ -884,14 +960,14 @@ export default function App() {
                   )}
                   <h1 className="text-accent font-black text-2xl tracking-tighter shadow-black drop-shadow-md">{settings.appName}</h1>
                 </div>
-                <ul className="hidden md:flex items-center gap-5 text-sm font-semibold text-gray-200 pointer-events-auto">
-                  <li onClick={() => { setShowSearch(false); setShowHistory(false); setActiveTab('home'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'home' && !showSearch && !showHistory ? 'text-white' : 'hover:text-gray-300'}`}>Home</li>
-                  <li onClick={() => { setShowSearch(false); setShowHistory(false); setActiveTab('tv'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'tv' && !showSearch && !showHistory ? 'text-white' : 'hover:text-gray-300'}`}>TV Shows</li>
-                  <li onClick={() => { setShowSearch(false); setShowHistory(false); setActiveTab('movies'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'movies' && !showSearch && !showHistory ? 'text-white' : 'hover:text-gray-300'}`}>Movies</li>
+                <ul className="hidden md:flex items-center gap-6 text-base font-semibold text-gray-200 pointer-events-auto">
+                  <li onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('home'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'home' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}>Home</li>
+                  <li onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('tv'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'tv' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}>TV Shows</li>
+                  <li onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('movies'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'movies' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}>Movies</li>
                   {settings.watchOnlineNav !== 'hidden' && (
                     <li
-                      onClick={() => { setShowSearch(false); setShowHistory(false); setActiveTab('online'); }}
-                      className={`drop-shadow-md cursor-pointer transition ${activeTab === 'online' && !showSearch && !showHistory ? 'text-white' : 'hover:text-gray-300'}`}
+                      onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('online'); }}
+                      className={`drop-shadow-md cursor-pointer transition ${activeTab === 'online' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}
                       aria-label={settings.watchOnlineNav === 'icon' ? 'Watch Online' : undefined}
                       title={settings.watchOnlineNav === 'icon' ? 'Watch Online' : undefined}
                     >
@@ -909,6 +985,7 @@ export default function App() {
               <button
                 onClick={() => {
                   setShowHistory(false);
+                  setShowStats(false);
                   setShowSearch((s) => !s);
                 }}
                 className={`flex items-center group relative p-1 hover:bg-white/10 rounded-full transition ${showSearch ? 'bg-white/10' : ''}`}
@@ -916,56 +993,20 @@ export default function App() {
               >
                 <Search className="w-5 h-5 text-white" />
               </button>
-              <button
-                onClick={() => {
-                  setShowSearch(false);
-                  setShowHistory((h) => !h);
-                }}
-                className={`flex items-center group relative p-1 hover:bg-white/10 rounded-full transition ${showHistory ? 'bg-white/10' : ''}`}
-                aria-label="Watch history"
-              >
-                <History className="w-5 h-5 text-white" />
-              </button>
-              {settings.compactLibraryButton ? (
-                <button
-                  onClick={openLibrarySettings}
-                  className="p-2 hover:bg-white/10 rounded-full transition"
-                  aria-label={hasLibrary ? 'Manage library' : 'Select library'}
-                >
-                  <FolderSearch className="w-5 h-5 text-white" />
-                </button>
-              ) : (
-                <div className="flex items-center bg-black/50 border border-white/20 rounded px-2 hover:bg-white/10 transition cursor-pointer" onClick={openLibrarySettings}>
-                  <FolderSearch className="w-4 h-4 text-gray-400 mr-2" />
-                  <button className="bg-transparent text-xs text-white py-2 outline-none">
-                    {hasLibrary ? 'Manage Library' : 'Select Library'}
-                  </button>
-                </div>
-              )}
               <button 
                 onClick={() => setShowSettings(true)}
                 className="p-2 hover:bg-white/10 rounded-full transition"
+                aria-label="Settings"
               >
                 <SettingsIcon className="w-5 h-5 text-white" />
               </button>
-              {/* Profile Switcher */}
-              <button 
-                onClick={() => setActiveProfile(null)}
-                className="p-1 hover:bg-white/10 rounded transition"
-                aria-label="Switch profile"
-              >
-                <img 
-                  src={
-                    (() => {
-                      const p = JSON.parse(localStorage.getItem('netflix_profiles') || '[]').find((p: any) => p.id === activeProfile);
-                      if (!p || p.avatar.includes('api.dicebear.com') || p.avatar.includes('./avatars/avatar')) return './avatars/key1.jpg';
-                      return p.avatar;
-                    })()
-                  } 
-                  className="w-8 h-8 rounded object-cover border border-gray-700" 
-                  alt="Profile" 
-                />
-              </button>
+              <ProfileMenu
+                avatar={activeProfileInfo.avatar}
+                name={activeProfileInfo.name}
+                onHistory={() => { setShowSearch(false); setShowStats(false); setShowHistory(true); }}
+                onStats={() => { setShowSearch(false); setShowHistory(false); setShowStats(true); }}
+                onSwitchProfile={() => { setShowHistory(false); setShowStats(false); setActiveProfile(null); }}
+              />
             </div>
           </nav>
 
@@ -1009,8 +1050,17 @@ export default function App() {
       ) : (
         <>
           {/* Hero Banner with Ken Burns, hidden while search is open */}
-          {featured && !showSearch && !showHistory && (
-            <div className="relative w-full overflow-hidden" style={{ height: `${85 / settings.uiScale}vh` }}>
+          {featured && !showSearch && !showHistory && !showStats && (
+            <div
+              className="relative w-full overflow-hidden"
+              style={{
+                height: `${85 / settings.uiScale}vh`,
+                ...(hasWallpaper && {
+                  maskImage: 'linear-gradient(to bottom, #000 60%, transparent)',
+                  WebkitMaskImage: 'linear-gradient(to bottom, #000 60%, transparent)',
+                }),
+              }}
+            >
                   {/* Image and Video Wrapper */}
                   <div className="absolute inset-0 w-full h-full bg-gray-900">
                     {/* Static Image */}
@@ -1048,8 +1098,12 @@ export default function App() {
                   </div>
               
               <div className="absolute inset-0 bg-gradient-to-r from-black/70 via-black/40 to-transparent" />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-transparent to-transparent" />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-transparent to-transparent" />
+              {!hasWallpaper && (
+                <>
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-transparent to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-transparent to-transparent" />
+                </>
+              )}
               
                 <div className="absolute bottom-[25%] left-10 right-10 z-10 flex justify-between items-end">
                   <AnimatePresence mode="wait">
@@ -1061,24 +1115,24 @@ export default function App() {
                       transition={{ duration: 0.5 }}
                       className="max-w-2xl"
                     >
-                      <h1 className="text-5xl md:text-7xl font-bold mb-4 drop-shadow-[0_4px_10px_rgba(0,0,0,0.8)]">
+                      <h1 className="text-4xl md:text-6xl font-bold mb-3 drop-shadow-[0_4px_10px_rgba(0,0,0,0.8)]">
                         {featured.meta?.title || featured.name}
                       </h1>
-                      <p className="text-lg md:text-xl text-gray-200 mb-8 drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] line-clamp-3 font-medium">
+                      <p className="text-base md:text-lg text-gray-200 mb-6 drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] line-clamp-3 font-medium">
                         {(featuredLocalOnly ? featured.meta?.description : (featuredTmdb?.synopsis || featured.meta?.description)) || 'A local media file from your personal collection.'}
                       </p>
                       <div className="flex gap-4">
                         <button 
                           onClick={() => handlePlayVideo(featured)}
-                          className="flex items-center gap-2 bg-white text-black px-8 py-3 rounded text-xl font-bold hover:bg-white/80 transition"
+                          className="flex items-center gap-2 bg-white text-black px-7 py-2.5 rounded text-lg font-bold hover:bg-white/80 transition"
                         >
-                          <Play className="w-7 h-7 fill-black" /> Play
+                          <Play className="w-6 h-6 fill-black" /> Play
                         </button>
                         <button 
                           onClick={() => handleOpenInfo(featured)}
-                          className="flex items-center gap-2 bg-gray-500/70 text-white px-8 py-3 rounded text-xl font-bold hover:bg-gray-500/50 transition"
+                          className="flex items-center gap-2 bg-gray-500/70 text-white px-7 py-2.5 rounded text-lg font-bold hover:bg-gray-500/50 transition"
                         >
-                          <Info className="w-7 h-7" /> More Info
+                          <Info className="w-6 h-6" /> More Info
                         </button>
                       </div>
                     </motion.div>
@@ -1096,8 +1150,8 @@ export default function App() {
           )}
 
           {/* Carousel Rows, hidden while search is open */}
-          <div className={`px-2 relative z-10 flex-grow pb-20 ${showSearch || showHistory ? 'hidden' : featured ? '-mt-32' : ''}`}>
-            {(activeTab === 'movies' || activeTab === 'tv') && !showSearch && !showHistory && (
+          <div className={`px-2 relative z-10 flex-grow pb-20 ${showSearch || showHistory || showStats ? 'hidden' : featured ? '-mt-32' : ''}`}>
+            {(activeTab === 'movies' || activeTab === 'tv') && !showSearch && !showHistory && !showStats && (
               <div className="flex justify-end px-8 mb-2">
                 <button
                   type="button"
@@ -1120,9 +1174,20 @@ export default function App() {
             {activeTab === 'tv' && continueWatchingTv.length > 0 && (
               <ContentRow title="Continue Watching" videos={continueWatchingTv} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
             )}
-            {(activeTab === 'home' || activeTab === 'movies') && continueWatchingMovies.length > 0 && (
+            {activeTab === 'movies' && continueWatchingMovies.length > 0 && (
               <ContentRow title="Continue Watching" videos={continueWatchingMovies} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
             )}
+            {activeTab === 'tv' && recommendations.series.length > 0 && (
+              <ContentRow title="Recommended Series" videos={recommendations.series} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
+            )}
+
+            {activeTab === 'movies' && recommendations.movies.length > 0 && (
+              <ContentRow title="Recommended Movies" videos={recommendations.movies} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
+            )}
+
+            {activeTab === 'home' && recommendations.rows.map((row) => (
+              <ContentRow key={row.key} title={row.title} videos={row.videos} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
+            ))}
             {activeTab === 'movies' && movieListRows.map(({ list, videos }) => (
               <ContentRow
                 key={`user-list-${list.id}`}
@@ -1161,7 +1226,7 @@ export default function App() {
             )}
             
             {(activeTab === 'home' || activeTab === 'tv') && folders.length > 0 && (
-              <ContentRow title="Series" videos={folders} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} expandable activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
+              <ContentRow title={activeTab === 'tv' ? 'All Series' : 'Series'} mediaType="tv" videos={folders} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} expandable activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
             )}
 
             {activeTab === 'home' && animeCatalog.length > 0 && (
@@ -1169,7 +1234,7 @@ export default function App() {
             )}
             
             {(activeTab === 'home' || activeTab === 'movies') && movies.length > 0 && (
-              <ContentRow title="Movies" videos={movies} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} expandable activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
+              <ContentRow title={activeTab === 'movies' ? 'All Movies' : 'Movies'} mediaType="movie" videos={movies} onPlay={handlePlayVideo} onInfo={handleOpenInfo} progresses={progresses} expandable activeProfileId={activeProfile} watchedIndicatorMode={settings.watchedIndicatorMode} />
             )}
 
             {activeTab === 'movies' && movieGenreRows.map((row) => (
@@ -1243,6 +1308,7 @@ export default function App() {
           onClose={() => setShowSearch(false)}
           onPlay={handlePlayVideo}
           onInfo={handleOpenInfo}
+          modalOpen={!!infoVideo}
           progresses={progresses}
           activeProfileId={activeProfile}
           watchedIndicatorMode={settings.watchedIndicatorMode}
@@ -1251,6 +1317,20 @@ export default function App() {
           }
         />
       )}
+
+      <AnimatePresence>
+        {showStats && activeProfile && (
+          <StatsOverlay
+            key="stats"
+            profileId={activeProfile}
+            movies={movies}
+            series={folders}
+            accentColor={settings.accentColor}
+            onClose={() => setShowStats(false)}
+            onInfo={handleOpenInfo}
+          />
+        )}
+      </AnimatePresence>
 
       {showHistory && activeProfile && (
         <WatchHistoryOverlay

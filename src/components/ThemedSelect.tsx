@@ -1,23 +1,13 @@
 import { useState, useRef, useEffect } from 'react';
 import { ChevronDown } from 'lucide-react';
+import type { GridWatchedFilter } from '../utils/watched';
 
 export type ThemedSelectOption<T extends string> = { value: T; label: string };
 
-export const GRID_SORT_OPTIONS: ThemedSelectOption<
-  'az' | 'za' | 'year-new' | 'year-old' | 'recent' | 'duration-short' | 'duration-long'
->[] = [
-  { value: 'az', label: 'A–Z' },
-  { value: 'za', label: 'Z–A' },
-  { value: 'year-new', label: 'Newest year' },
-  { value: 'year-old', label: 'Oldest year' },
-  { value: 'recent', label: 'Recently added' },
-  { value: 'duration-short', label: 'Shortest' },
-  { value: 'duration-long', label: 'Longest' },
-];
-
-export const GRID_FILTER_OPTIONS: ThemedSelectOption<'all' | 'unwatched' | 'watched'>[] = [
+export const GRID_FILTER_OPTIONS: ThemedSelectOption<GridWatchedFilter>[] = [
   { value: 'all', label: 'All' },
   { value: 'unwatched', label: 'Unwatched' },
+  { value: 'in-progress', label: 'In progress' },
   { value: 'watched', label: 'Watched' },
 ];
 

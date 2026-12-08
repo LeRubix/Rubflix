@@ -23,6 +23,55 @@ const PREFETCH_CONCURRENCY = 2;
 const DEFAULT_PREFETCH_LIMIT = 80;
 const DEFAULT_EPISODE_PREFETCH_LIMIT = 24;
 
+/**
+ * A localStorage-backed JSON object kept parsed in memory. Reads never re-parse,
+ * and writes are batched (a burst of prefetch results is one setItem).
+ */
+function storedObject<T>(key: string) {
+  let value: Record<string, T> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (!value) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) {
+      console.error(`Failed to save ${key}. Possibly full.`, e);
+    }
+  };
+  if (typeof window !== 'undefined') window.addEventListener('beforeunload', flush);
+  return {
+    get(): Record<string, T> {
+      if (!value) {
+        try {
+          const raw = localStorage.getItem(key);
+          value = raw ? JSON.parse(raw) : {};
+        } catch {
+          value = {};
+        }
+      }
+      return value!;
+    },
+    save(next: Record<string, T>) {
+      value = next;
+      if (!timer) timer = setTimeout(flush, 500);
+    },
+    reset() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      value = null;
+      localStorage.removeItem(key);
+    },
+  };
+}
+
+const metadataStore = storedObject<TMDBResult | null>(CACHE_KEY);
+const episodeStore = storedObject<TMDBEpisodeMeta | null>(EP_CACHE_KEY);
+const seasonBulkStore = storedObject<true | null>(SEASON_BULK_CACHE_KEY);
+/** TMDB person id -> IMDb id (null = TMDB has none), so each person is looked up once. */
+const personImdbStore = storedObject<string | null>('tmdb_person_imdb_v1');
+
 export interface TMDBResult {
   synopsis: string;
   poster: string | null;
@@ -37,9 +86,25 @@ export interface TMDBResult {
   director?: string;
   creators?: string[];
   cast?: string[];
+  /** TMDB person ids, parallel to director / creators / cast. */
+  directorId?: number;
+  creatorIds?: number[];
+  castIds?: number[];
+  imdbId?: string;
   runtimeMinutes?: number;
   seasons?: number;
   detailsFetched?: boolean;
+  /** Bumped when the details fetch gains fields, so older cache entries refetch. */
+  detailsVersion?: number;
+}
+
+const DETAILS_VERSION = 2;
+
+/** True when the details (credits, person ids, IMDb id) are cached and current. */
+export function hasFullDetails(r: TMDBResult | null | undefined): boolean {
+  if (!r?.detailsFetched) return false;
+  if (r.provider === 'anilist') return true;
+  return (r.detailsVersion ?? 0) >= DETAILS_VERSION;
 }
 
 export interface TMDBLookupOptions {
@@ -136,9 +201,9 @@ function mapEpisodeMeta(data: { name?: string; overview?: string; still_path?: s
 
 export function clearTmdbCaches(): void {
   try {
-    localStorage.removeItem(CACHE_KEY);
-    localStorage.removeItem(EP_CACHE_KEY);
-    localStorage.removeItem(SEASON_BULK_CACHE_KEY);
+    metadataStore.reset();
+    episodeStore.reset();
+    seasonBulkStore.reset();
   } catch {
     // ignore
   }
@@ -237,6 +302,29 @@ export function invalidateTmdbForVideo(
   if (changed) saveCache(cache);
 }
 
+/** Cached metadata by cache key (see cacheKey), without a library file. */
+export function getCachedByKey(key: string): TMDBResult | null | undefined {
+  return getFullCache()[key];
+}
+
+/**
+ * Cached metadata for a title with no file to derive a lookup from (history of
+ * deleted files). Matches the lookup title, preferring an exact year.
+ */
+export function findCachedByTitle(mediaType: 'movie' | 'tv', title: string, year?: string): TMDBResult | null {
+  const t = title.trim().toLowerCase();
+  if (!t) return null;
+  const exact = year ? getFullCache()[`${mediaType}:${year}:${t}`] : undefined;
+  if (exact) return exact;
+  const pattern = /^(movie|tv):(\d*):(.*)$/;
+  for (const [key, value] of Object.entries(getFullCache())) {
+    if (!value) continue;
+    const m = pattern.exec(key);
+    if (m && m[1] === mediaType && m[3] === t) return value;
+  }
+  return null;
+}
+
 export function getCachedLookup(opts: TMDBLookupOptions): TMDBResult | null | undefined {
   const cache = getFullCache();
   const key = cacheKey(opts);
@@ -308,7 +396,7 @@ export async function fetchTMDBDetailsForVideo(video: LocalFile): Promise<TMDBRe
     base = await getTMDBMetadata(lookup);
   }
   if (!base) return null;
-  if (base.detailsFetched) return base;
+  if (hasFullDetails(base)) return base;
 
   const pending = detailsInflight.get(key);
   if (pending) return pending;
@@ -406,15 +494,15 @@ async function enrichWithDetails(
     const key = apiKey();
     const url =
       mediaType === 'movie'
-        ? `https://api.themoviedb.org/3/movie/${id}?api_key=${key}&language=en-US&append_to_response=credits`
-        : `https://api.themoviedb.org/3/tv/${id}?api_key=${key}&language=en-US&append_to_response=credits`;
+        ? `https://api.themoviedb.org/3/movie/${id}?api_key=${key}&language=en-US&append_to_response=credits,external_ids`
+        : `https://api.themoviedb.org/3/tv/${id}?api_key=${key}&language=en-US&append_to_response=credits,external_ids`;
 
     const res = await fetch(url);
     if (!res.ok) {
       if (isTransientStatus(res.status)) {
         return base;
       }
-      const failed = { ...base, detailsFetched: true };
+      const failed = { ...base, detailsFetched: true, detailsVersion: DETAILS_VERSION };
       persistLookupResult(lookup, failed);
       return failed;
     }
@@ -435,11 +523,13 @@ function parseDetailsResponse(
     genres?: { name: string }[];
     runtime?: number;
     number_of_seasons?: number;
-    created_by?: { name: string }[];
+    created_by?: { id: number; name: string }[];
     credits?: {
-      cast?: { name: string }[];
-      crew?: { job: string; name: string }[];
+      cast?: { id: number; name: string }[];
+      crew?: { id: number; job: string; name: string }[];
     };
+    imdb_id?: string | null;
+    external_ids?: { imdb_id?: string | null };
     poster_path?: string | null;
     backdrop_path?: string | null;
   },
@@ -447,16 +537,20 @@ function parseDetailsResponse(
   mediaType: 'movie' | 'tv',
 ): TMDBResult {
   const genres = (data.genres ?? []).map((g) => g.name).filter(Boolean);
-  const cast = (data.credits?.cast ?? []).slice(0, 5).map((c) => c.name).filter(Boolean);
+  const castPeople = (data.credits?.cast ?? []).filter((c) => c.name).slice(0, 5);
 
   let director: string | undefined;
-  let creators: string[] | undefined;
+  let directorId: number | undefined;
+  let creatorPeople: { id: number; name: string }[] = [];
 
   if (mediaType === 'movie') {
-    director = data.credits?.crew?.find((c) => c.job === 'Director')?.name;
+    const d = data.credits?.crew?.find((c) => c.job === 'Director');
+    director = d?.name;
+    directorId = d?.id;
   } else {
-    creators = (data.created_by ?? []).map((c) => c.name).filter(Boolean);
+    creatorPeople = (data.created_by ?? []).filter((c) => c.name);
   }
+  const imdbId = data.external_ids?.imdb_id || data.imdb_id || undefined;
 
   return {
     ...base,
@@ -464,13 +558,51 @@ function parseDetailsResponse(
     poster: base.poster ?? (data.poster_path ? `https://image.tmdb.org/t/p/w500${data.poster_path}` : null),
     backdrop: base.backdrop ?? (data.backdrop_path ? `https://image.tmdb.org/t/p/w1280${data.backdrop_path}` : null),
     genres,
-    cast,
+    cast: castPeople.map((c) => c.name),
+    castIds: castPeople.map((c) => c.id),
     director,
-    creators: creators?.length ? creators : undefined,
+    directorId,
+    creators: creatorPeople.length ? creatorPeople.map((c) => c.name) : undefined,
+    creatorIds: creatorPeople.length ? creatorPeople.map((c) => c.id) : undefined,
+    imdbId: imdbId ?? base.imdbId,
     runtimeMinutes: mediaType === 'movie' && data.runtime ? data.runtime : base.runtimeMinutes,
     seasons: mediaType === 'tv' && data.number_of_seasons ? data.number_of_seasons : base.seasons,
     detailsFetched: true,
+    detailsVersion: DETAILS_VERSION,
   };
+}
+
+const personImdbInflight = new Map<number, Promise<string | null>>();
+
+/** IMDb id (nm…) for a TMDB person, or null. Answers are kept, so each person costs one request ever. */
+export function fetchPersonImdbId(personId: number): Promise<string | null> {
+  const known = personImdbStore.get();
+  if (personId in known) return Promise.resolve(known[personId]);
+  let p = personImdbInflight.get(personId);
+  if (!p) {
+    p = (async () => {
+      if (!hasTmdbApiKey() || !navigator.onLine) return null;
+      try {
+        await waitForRateSlot();
+        const res = await fetch(`https://api.themoviedb.org/3/person/${personId}/external_ids?api_key=${apiKey()}`);
+        if (!res.ok) {
+          // 404 is a final answer; rate limits / server errors are not.
+          if (res.status === 404) personImdbStore.save({ ...personImdbStore.get(), [personId]: null });
+          return null;
+        }
+        const data = (await res.json()) as { imdb_id?: string | null };
+        const id = data.imdb_id || null;
+        personImdbStore.save({ ...personImdbStore.get(), [personId]: id });
+        return id;
+      } catch {
+        return null;
+      } finally {
+        personImdbInflight.delete(personId);
+      }
+    })();
+    personImdbInflight.set(personId, p);
+  }
+  return p;
 }
 
 function persistLookupResult(lookup: TMDBLookupOptions, result: TMDBResult) {
@@ -724,37 +856,19 @@ export async function prefetchTMDBDetailsCatalog(
 }
 
 function getEpisodeCache(): Record<string, TMDBEpisodeMeta | null> {
-  try {
-    const data = localStorage.getItem(EP_CACHE_KEY);
-    return data ? JSON.parse(data) : {};
-  } catch {
-    return {};
-  }
+  return episodeStore.get();
 }
 
 function saveEpisodeCache(cache: Record<string, TMDBEpisodeMeta | null>) {
-  try {
-    localStorage.setItem(EP_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // ignore
-  }
+  episodeStore.save(cache);
 }
 
 function getSeasonBulkCache(): Record<string, true | null> {
-  try {
-    const data = localStorage.getItem(SEASON_BULK_CACHE_KEY);
-    return data ? JSON.parse(data) : {};
-  } catch {
-    return {};
-  }
+  return seasonBulkStore.get();
 }
 
 function saveSeasonBulkCache(cache: Record<string, true | null>) {
-  try {
-    localStorage.setItem(SEASON_BULK_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // ignore
-  }
+  seasonBulkStore.save(cache);
 }
 
 function isSeasonBulkFetched(tvId: number, season: number): boolean {
@@ -941,8 +1055,9 @@ export function tmdbArtwork(
   );
 }
 
-export function tmdbMatchLabel(tmdb: TMDBResult | null | undefined): string {
-  return tmdb?.rating ? `${Math.round(tmdb.rating * 10)}% Match` : '98% Match';
+/** Average review score out of 10 ("7.8"), or null when there is none. */
+export function reviewScore(tmdb: TMDBResult | null | undefined): string | null {
+  return tmdb?.rating ? tmdb.rating.toFixed(1) : null;
 }
 
 export function formatTmdbGenres(tmdb: TMDBResult | null | undefined, localGenre?: string): string | null {
@@ -954,18 +1069,9 @@ export function formatTmdbGenres(tmdb: TMDBResult | null | undefined, localGenre
 }
 
 function getFullCache(): Record<string, TMDBResult | null> {
-  try {
-    const data = localStorage.getItem(CACHE_KEY);
-    return data ? JSON.parse(data) : {};
-  } catch {
-    return {};
-  }
+  return metadataStore.get();
 }
 
 function saveCache(cache: Record<string, TMDBResult | null>) {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
-  } catch (e) {
-    console.error('Failed to save TMDB cache. Possibly full.', e);
-  }
+  metadataStore.save(cache);
 }

@@ -1,7 +1,12 @@
 const chokidar = require('chokidar');
 const fs = require('fs');
+const path = require('path');
 
 const DEBOUNCE_MS = 2000;
+// Auto-sync only adds and removes titles, so only video files matter. Everything
+// else (subtitles, artwork, partial downloads) is ignored so it can't trigger a rescan.
+const VIDEO_FILE = /\.(mp4|mkv|avi|mov|webm|m4v)$/i;
+const SKIPPED_DIR = /^(\.|\$recycle\.bin$|system volume information$)/i;
 
 class LibraryWatcher {
   constructor(onChange, onPathsRemoved) {
@@ -20,9 +25,11 @@ class LibraryWatcher {
       persistent: true,
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 1500, pollInterval: 100 },
-      ignored: (p) => {
-        const base = p.split(/[/\\]/).pop() ?? '';
-        return base.startsWith('.');
+      ignored: (p, stats) => {
+        const base = path.basename(p);
+        if (base.startsWith('.')) return true;
+        if (!stats) return false; // type not known yet; chokidar asks again with stats
+        return stats.isDirectory() ? SKIPPED_DIR.test(base) : !VIDEO_FILE.test(base);
       },
     });
 
@@ -41,10 +48,10 @@ class LibraryWatcher {
       notify();
     };
 
+    // A new folder only matters once files land in it ('add'); edits to an existing
+    // file don't change the library's paths, so 'change' isn't watched either.
     this.watcher.on('add', notify);
-    this.watcher.on('change', notify);
     this.watcher.on('unlink', notifyRemoved);
-    this.watcher.on('addDir', notify);
     this.watcher.on('unlinkDir', notifyRemoved);
   }
 

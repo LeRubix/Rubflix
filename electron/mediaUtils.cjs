@@ -5,39 +5,60 @@ const { app } = require('electron');
 
 const SUBTITLE_EXTENSIONS = ['.srt', '.vtt', '.ass', '.ssa', '.sub'];
 
+const BUNDLED_DIR = () => (app.isPackaged
+  ? path.join(process.resourcesPath, 'mpv')
+  : path.join(__dirname, 'bin', 'mpv'));
+
+/** Finds an executable on PATH (Windows tries PATHEXT), so it can run without a shell. */
+function findOnPath(name) {
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT || '.EXE').split(';').filter(Boolean)
+    : [''];
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir.replace(/^"|"$/g, ''), name + ext.toLowerCase());
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+let ffprobePath; // undefined = not looked up yet, null = not installed
 function getFfprobePath() {
-  const candidates = [];
+  if (ffprobePath !== undefined) return ffprobePath;
+  const bundled = path.join(BUNDLED_DIR(), 'ffprobe.exe');
+  const fixed = 'C:\\ffmpeg\\bin\\ffprobe.exe';
+  ffprobePath = fs.existsSync(bundled)
+    ? bundled
+    : findOnPath('ffprobe') || (process.platform === 'win32' && fs.existsSync(fixed) ? fixed : null);
+  return ffprobePath;
+}
 
-  if (app.isPackaged) {
-    candidates.push(path.join(process.resourcesPath, 'mpv', 'ffprobe.exe'));
-  } else {
-    candidates.push(path.join(__dirname, 'bin', 'mpv', 'ffprobe.exe'));
-  }
-
-  candidates.push('ffprobe');
-  if (process.platform === 'win32') {
-    candidates.push('C:\\ffmpeg\\bin\\ffprobe.exe');
-  }
-
-  for (const candidate of candidates) {
-    if (candidate === 'ffprobe' || candidate.includes('ffmpeg')) return candidate;
+/** The console build of the bundled mpv (mpv.exe doesn't print when piped on Windows). */
+function getMpvConsolePath() {
+  const dir = BUNDLED_DIR();
+  for (const name of ['mpv.com', 'mpv.exe']) {
+    const candidate = path.join(dir, name);
     if (fs.existsSync(candidate)) return candidate;
   }
+  return null;
+}
 
-  return 'ffprobe';
+function runTool(file, args) {
+  // No shell: arguments (file paths with spaces, brackets, &) are passed verbatim.
+  const options = { timeout: 12000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 };
+  return new Promise((resolve) => {
+    execFile(file, args, options, (err, stdout) => {
+      if (err && !stdout) return resolve(null);
+      resolve(stdout || '');
+    });
+  });
 }
 
 function runFfprobe(args) {
   const ffprobe = getFfprobePath();
-  const options = { timeout: 12000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 };
-  const shell = ffprobe === 'ffprobe';
-
-  return new Promise((resolve) => {
-    execFile(ffprobe, args, { ...options, shell }, (err, stdout) => {
-      if (err) return resolve(null);
-      resolve(stdout || '');
-    });
-  });
+  return ffprobe ? runTool(ffprobe, args) : Promise.resolve(null);
 }
 
 async function probeMediaDuration(videoPath) {
@@ -54,6 +75,41 @@ async function probeMediaDuration(videoPath) {
   const seconds = parseFloat((stdout || '').trim());
   if (!Number.isFinite(seconds) || seconds <= 0) return null;
   return seconds;
+}
+
+const parseSize = (text) => {
+  const match = /(\d+)x(\d+)/.exec(text || '');
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 ? { width, height } : null;
+};
+
+/**
+ * Width and height of the main video stream, or null. Uses ffprobe when it's
+ * installed, otherwise the bundled mpv (reads the header and one frame, ~0.5 s).
+ */
+async function probeMediaResolution(videoPath) {
+  if (!videoPath || typeof videoPath !== 'string' || /^https?:\/\//.test(videoPath)) return null;
+
+  const fromFfprobe = parseSize(await runFfprobe([
+    '-v', 'error',
+    '-select_streams', 'v:0',
+    '-show_entries', 'stream=width,height',
+    '-of', 'csv=s=x:p=0',
+    videoPath,
+  ]));
+  if (fromFfprobe) return fromFfprobe;
+
+  const mpv = getMpvConsolePath();
+  if (!mpv) return null;
+  const out = await runTool(mpv, [
+    '--no-config', '--vo=null', '--ao=null', '--frames=1', '--quiet',
+    '--term-playing-msg=KUDFLIX_RES=${current-tracks/video/demux-w}x${current-tracks/video/demux-h}',
+    '--', videoPath,
+  ]);
+  const line = /KUDFLIX_RES=(\d+x\d+)/.exec(out || '');
+  return line ? parseSize(line[1]) : null;
 }
 
 async function probeMediaAudio(videoPath) {
@@ -188,6 +244,7 @@ function findSubtitleFiles(videoPath) {
 module.exports = {
   probeMediaAudio,
   probeMediaDuration,
+  probeMediaResolution,
   probeTracks,
   findSubtitleFiles,
   SUBTITLE_EXTENSIONS,

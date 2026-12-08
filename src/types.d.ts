@@ -43,6 +43,10 @@ declare global {
     next: { path: string; title: string; subtitle?: string; thumbnail?: string } | null;
     /** Per-show next-episode window before end (seconds); 0 = default 20s. */
     outroSkipSeconds?: number;
+    /** Release year shown in Discord presence (films only). */
+    year?: string;
+    /** IMDb title page for the Discord presence button. */
+    imdbUrl?: string;
     /** Names the player window so it is recognisable in screen-share pickers. */
     appName?: string;
   }
@@ -102,7 +106,7 @@ declare global {
 
   interface Window {
     electronAPI: {
-      scanDirectory: (dirPath: string) => Promise<{name: string, path: string, relativePath?: string, folderName?: string, localPoster?: string | null, localFanart?: string | null, localNfoContent?: string | null, mtimeMs?: number}[]>;
+      scanDirectory: (dirPath: string) => Promise<{name: string, path: string, relativePath?: string, folderName?: string, localPoster?: string | null, localFanart?: string | null, localNfoContent?: string | null, mtimeMs?: number, size?: number}[] | null>;
       setAppIcon: (variant: 'default' | 'alternate') => Promise<{ ok: boolean; shortcutsUpdated: boolean }>;
       getAppIconPath: (variant: 'default' | 'alternate') => Promise<string | null>;
       updateLibraryWatch: (folders: string[]) => Promise<{ ok: boolean }>;
@@ -121,6 +125,7 @@ declare global {
       playInExternalPlayer: (playerPath: string, videoPath: string) => Promise<void>;
       probeMedia: (videoPath: string) => Promise<{ audioCodec: string | null; hasAudio: boolean | null }>;
       probeMediaDuration: (videoPath: string) => Promise<number | null>;
+      probeMediaResolution: (videoPath: string) => Promise<{ width: number; height: number } | null>;
       probeTracks: (videoPath: string) => Promise<{ audio: ProbeTrack[]; subtitles: ProbeTrack[] }>;
       findSubtitleFiles: (videoPath: string) => Promise<ExternalSubtitleFile[]>;
       selectSubtitleFile: () => Promise<string | null>;

@@ -140,14 +140,21 @@ class DiscordRpcManager {
     if (this.activityStyle === 'media') activityType = 2;
     if (this.activityStyle === 'playing') activityType = 0;
 
+    const year = typeof session.year === 'string' && /^\d{4}$/.test(session.year) ? session.year : null;
+    const details = year ? clip(`${session.title || 'Video'} (${year})`) : title;
+    const imdbUrl = typeof session.imdbUrl === 'string' && /^https:\/\/www\.imdb\.com\//.test(session.imdbUrl)
+      ? session.imdbUrl
+      : null;
+
     const activity = {
       type: activityType,
       name: title,
-      details: title,
+      details,
       state: isPaused ? `${subtitle} (Paused)` : subtitle,
       largeImageKey: largeImage,
       largeImageText: title,
       instance: false,
+      buttons: imdbUrl ? [{ label: 'Open in IMDb', url: imdbUrl }] : undefined,
     };
 
     // Unix epoch timestamps in SECONDS — only while a file is actually loaded.
@@ -187,6 +194,7 @@ class DiscordRpcManager {
           state: activity.state,
           timestamps,
           assets,
+          buttons: activity.buttons,
           instance: false,
         },
       }).catch(() => {});

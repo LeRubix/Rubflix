@@ -5,6 +5,9 @@ const fs = require('fs');
 const { app } = require('electron');
 
 const STATE_EMIT_INTERVAL_MS = 200;
+/** Playing but time-pos stuck this long = stalled; nudge mpv with a re-sync seek. */
+const STALL_MS = 2500;
+const STALL_KICK_COOLDOWN_MS = 8000;
 const MPV_VOLUME_MAX = 150;
 
 function clampMpvVolume(value) {
@@ -64,13 +67,28 @@ function mpvSdrOutputArgs(filePath) {
 /** Scaling, banding, and display calibration (after SDR/color args so tone map settings win). */
 function mpvQualityArgs() {
   return [
-    '--profile=gpu-hq',
+    '--profile=high-quality',
     '--deband',
     '--deband-iterations=2',
     '--icc-profile-auto',
     // Default (fruit) dither. error-diffusion rebuilds a compute pass for every new
     // output size, which drops ~5 frames each time the window is maximized/resized.
   ];
+}
+
+/**
+ * Compiled shaders + ICC 3D LUTs. With --no-config mpv keeps no cache, so every
+ * play recompiled ~0.5 s of shaders (HDR peak detection alone ~270 ms) before
+ * the first frame. Cached, the first frame shows in roughly a third of the time.
+ */
+function mpvCacheArgs() {
+  try {
+    const dir = path.join(app.getPath('userData'), 'mpv-cache');
+    fs.mkdirSync(dir, { recursive: true });
+    return [`--gpu-shader-cache-dir=${dir}`, `--icc-cache-dir=${dir}`];
+  } catch {
+    return [];
+  }
 }
 
 const OBSERVED_PROPERTIES = [
@@ -136,6 +154,36 @@ class MpvController {
     this.expectingExit = false;
     this.resumeAfterLoad = null;
     this.currentHwnd = null;
+    this.lastProgressAt = 0;
+    this.lastStallKick = 0;
+    this.stallTimer = null;
+  }
+
+  /** Any state change that legitimately stops time-pos resets the stall clock. */
+  noteProgress() {
+    this.lastProgressAt = Date.now();
+  }
+
+  startStallWatch() {
+    if (this.stallTimer) return;
+    this.noteProgress();
+    this.stallTimer = setInterval(() => {
+      const s = this.state;
+      if (!this.socket || !s.loaded || s.pause || s.buffering || s.seeking || s.eof || !(s.duration > 0)) {
+        this.noteProgress();
+        return;
+      }
+      const now = Date.now();
+      if (now - this.lastProgressAt < STALL_MS || now - this.lastStallKick < STALL_KICK_COOLDOWN_MS) return;
+      this.lastStallKick = now;
+      console.warn(`[mpv] playback stalled at ${s.timePos.toFixed(2)}s; re-syncing`);
+      this.command(['seek', 0, 'relative+exact']).catch(() => {});
+    }, 1000);
+  }
+
+  stopStallWatch() {
+    if (this.stallTimer) clearInterval(this.stallTimer);
+    this.stallTimer = null;
   }
 
   emit(immediate = false) {
@@ -243,6 +291,7 @@ class MpvController {
       ...mpvRenderArgs(filePath),
       ...mpvSdrOutputArgs(filePath),
       ...mpvQualityArgs(),
+      ...mpvCacheArgs(),
       '--background-color=#000000',
       '--hr-seek=yes',
       '--cache=yes',
@@ -262,6 +311,11 @@ class MpvController {
       `--volume-max=${MPV_VOLUME_MAX}`,
       `--volume=${clampMpvVolume(options.volume ?? 100)}`,
     ];
+
+    // Debugging: KUDFLIX_MPV_LOG=<file> writes mpv's verbose log there.
+    if (process.env.KUDFLIX_MPV_LOG) {
+      args.push(`--log-file=${process.env.KUDFLIX_MPV_LOG}`);
+    }
 
     const ytDlpPath = getYtDlpExecutablePath();
     if (ytDlpPath) {
@@ -426,6 +480,8 @@ class MpvController {
     }
 
     this.state.loaded = true;
+    this.noteProgress();
+    this.startStallWatch();
     this.state.buffering = false;
     this.readyBaseline = null;
     this.emit(true);
@@ -448,6 +504,7 @@ class MpvController {
     switch (name) {
       case 'time-pos':
         if (typeof value === 'number' && Number.isFinite(value)) {
+          if (value !== s.timePos) this.noteProgress();
           s.timePos = value;
           if (!this.fileLoadFinished && value > 0) void this.finishFileLoad();
           // Fallback if playback-restart came before we were listening: time
@@ -468,6 +525,7 @@ class MpvController {
         }
         break;
       case 'pause':
+        this.noteProgress();
         s.pause = Boolean(value);
         break;
       case 'volume':
@@ -480,9 +538,11 @@ class MpvController {
         if (typeof value === 'number') s.speed = value;
         break;
       case 'paused-for-cache':
+        this.noteProgress();
         s.buffering = Boolean(value);
         break;
       case 'seeking':
+        this.noteProgress();
         s.seeking = Boolean(value);
         break;
       case 'eof-reached':
@@ -534,6 +594,9 @@ class MpvController {
     if (!audioTracks.some((t) => t.id === trackId)) {
       throw new Error('Audio track is not available');
     }
+    // Setting aid to the current track still makes mpv seek to refresh audio.
+    const current = await this.getProperty('aid').catch(() => null);
+    if (current === trackId) return undefined;
     await this.setProperty('aid', trackId);
     try {
       await this.setProperty('audio-channels', 'auto');
@@ -593,6 +656,7 @@ class MpvController {
     this.pending.clear();
     this.buffer = '';
 
+    this.stopStallWatch();
     const child = this.process;
     if (!child) return;
 

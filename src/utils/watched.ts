@@ -6,10 +6,18 @@ function storageKey(profileId: string): string {
   return `netflix_watched_manual_${profileId}`;
 }
 
+const manualCache = new Map<string, { raw: string | null; parsed: Record<string, boolean> }>();
+
+/** Parsed once per change: filters call this for every item and episode. Treat as read-only. */
 function loadManual(profileId: string): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem(storageKey(profileId));
-    return raw ? JSON.parse(raw) : {};
+    const key = storageKey(profileId);
+    const raw = localStorage.getItem(key);
+    const hit = manualCache.get(key);
+    if (hit && hit.raw === raw) return hit.parsed;
+    const parsed = raw ? JSON.parse(raw) : {};
+    manualCache.set(key, { raw, parsed });
+    return parsed;
   } catch {
     return {};
   }
@@ -30,7 +38,7 @@ export function isManuallyMarkedWatched(
 }
 
 export function setManualWatched(profileId: string, path: string, value: boolean | null): void {
-  const manual = loadManual(profileId);
+  const manual = { ...loadManual(profileId) };
   if (value === null) {
     delete manual[path];
   } else {
@@ -91,7 +99,23 @@ export function hasUnwatchedEpisode(
   return !isSeriesWatched(folder, progresses, profileId);
 }
 
-export type GridWatchedFilter = 'all' | 'unwatched' | 'watched';
+export type GridWatchedFilter = 'all' | 'unwatched' | 'in-progress' | 'watched';
+
+/** Started but not finished: a movie with saved progress, or a series with any episode begun. */
+export function isStartedNotFinished(
+  item: LocalFile,
+  progresses: Record<string, number>,
+  profileId: string | null | undefined,
+): boolean {
+  if (item.isFolder) {
+    if (isSeriesWatched(item, progresses, profileId)) return false;
+    return (item.folderFiles ?? []).some(
+      (ep) => isWatched(ep, progresses, profileId) || (progresses[ep.path] ?? 0) > 5,
+    );
+  }
+  if (isWatched(item, progresses, profileId)) return false;
+  return (progresses[item.path] ?? 0) > 5;
+}
 
 /** Watched/unwatched filter for grid modals (movies, series folders, or mixed rows). */
 export function matchesGridWatchedFilter(
@@ -102,6 +126,7 @@ export function matchesGridWatchedFilter(
   mediaType?: 'movie' | 'tv',
 ): boolean {
   if (filter === 'all') return true;
+  if (filter === 'in-progress') return isStartedNotFinished(video, progresses, profileId);
 
   const asTv = mediaType === 'tv' || (mediaType !== 'movie' && video.isFolder);
   if (asTv && video.isFolder) {
@@ -184,7 +209,7 @@ export function setSeriesWatched(
 
 export function pruneWatchedManual(profileId: string, removedPaths: Set<string>): void {
   if (removedPaths.size === 0) return;
-  const manual = loadManual(profileId);
+  const manual = { ...loadManual(profileId) };
   let changed = false;
   for (const path of removedPaths) {
     if (path in manual) {

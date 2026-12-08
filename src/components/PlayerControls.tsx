@@ -400,7 +400,9 @@ export function PlayerControls(props: PlayerControlsProps) {
           onScrubbingChange={onScrubbingChange}
         />
 
-        <div className="mt-3 flex items-center gap-2 md:gap-4">
+        {/* Equal-width button groups either side keep the title truly centred. */}
+        <div className="mt-3 flex items-center">
+          <div className="flex-1 basis-0 flex items-center justify-start gap-2 md:gap-4">
           <IconButton label={state.pause ? 'Play (Space)' : 'Pause (Space)'} onClick={onTogglePause}>
             {state.pause ? <Play className="w-9 h-9 fill-white" /> : <Pause className="w-9 h-9 fill-white" />}
           </IconButton>
@@ -429,11 +431,14 @@ export function PlayerControls(props: PlayerControlsProps) {
               />
             </div>
           </div>
+          </div>
 
-          <div className="flex-1 min-w-0 text-center px-4 truncate pointer-events-none">
+          <div className="min-w-0 text-center px-4 truncate pointer-events-none">
             <span className="text-white text-lg font-bold">{title}</span>
             {subtitle && <span className="text-white/70 text-lg ml-3">{subtitle}</span>}
           </div>
+
+          <div className="flex-1 basis-0 flex items-center justify-end gap-2 md:gap-4">
 
           {hasPrev && onPrev && (
             <IconButton label="Previous episode (Shift+P)" onClick={onPrev}>
@@ -491,6 +496,7 @@ export function PlayerControls(props: PlayerControlsProps) {
           <IconButton label={isFullscreen ? 'Exit full screen (F)' : 'Full screen (F)'} onClick={onFullscreen}>
             {isFullscreen ? <Minimize className="w-9 h-9" /> : <Maximize className="w-9 h-9" />}
           </IconButton>
+          </div>
         </div>
       </div>
     </div>

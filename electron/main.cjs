@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, protocol, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { MpvController } = require('./mpvController.cjs');
-const { probeMediaAudio, probeMediaDuration, probeTracks, findSubtitleFiles } = require('./mediaUtils.cjs');
+const { probeMediaAudio, probeMediaDuration, probeMediaResolution, probeTracks, findSubtitleFiles } = require('./mediaUtils.cjs');
 const { LibraryWatcher } = require('./libraryWatcher.cjs');
 const appIcon = require('./appIcon.cjs');
 const { discordRpc } = require('./discordRpc.cjs');
@@ -154,6 +154,13 @@ function createWindow() {
 
   // Windows can reset the taskbar icon while the window is being shown
   mainWindow.once('ready-to-show', () => applyAppIcon(currentIconVariant));
+
+  // target="_blank" links (Letterboxd, TMDB, GitHub...) open in the default
+  // browser instead of a bare Electron window.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
@@ -373,18 +380,57 @@ ipcMain.handle('show-in-explorer', async (_event, filePath) => {
   }
 });
 
-async function walkDirAsync(dir, filelist = []) {
-  const entries = await fs.promises.readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const filepath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      await walkDirAsync(filepath, filelist);
-    } else {
-      filelist.push(filepath);
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v']);
+// Hidden folders and Windows system folders (drive roots) are never media.
+const SKIPPED_DIR = /^(\.|\$recycle\.bin$|system volume information$)/i;
+
+/**
+ * Walks a library root and returns its video files together with the lower-cased
+ * file names of their folder, so artwork/NFO lookups need no extra disk calls.
+ * Unreadable sub-folders are skipped rather than failing the whole scan.
+ */
+async function collectVideoFiles(root) {
+  const found = [];
+  const walk = async (dir) => {
+    let entries;
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
     }
-  }
-  return filelist;
+    const siblings = new Set();
+    const subdirs = [];
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (!SKIPPED_DIR.test(entry.name)) subdirs.push(path.join(dir, entry.name));
+      } else if (entry.isFile()) {
+        siblings.add(entry.name.toLowerCase());
+        if (VIDEO_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+          found.push({ file: entry.name, dir, siblings });
+        }
+      }
+    }
+    for (const sub of subdirs) await walk(sub);
+  };
+  await walk(root);
+  return found;
 }
+
+/** Runs `fn` over `items` with at most `limit` in flight, keeping order. */
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+const toFileUrl = (p) => `file:///${p.replace(/\\/g, '/')}`;
 
 function isSeasonFolderName(segment) {
   if (!segment) return false;
@@ -402,53 +448,57 @@ function isSeasonFolderName(segment) {
   );
 }
 
-// IPC Handler to scan directory
-ipcMain.handle('scan-directory', async (event, dirPath) => {
+/**
+ * Scans one library root. Returns null when the root itself is unavailable
+ * (e.g. an unplugged drive) so the renderer can keep those titles instead of
+ * treating them as deleted.
+ */
+ipcMain.handle('scan-directory', async (_event, dirPath) => {
   try {
     const fullPath = path.resolve(dirPath);
-    if (!fs.existsSync(fullPath)) return [];
+    try {
+      if (!(await fs.promises.stat(fullPath)).isDirectory()) return null;
+    } catch {
+      return null;
+    }
 
-    const allFiles = await walkDirAsync(fullPath);
+    const scanRootName = path.basename(fullPath);
+    const videos = await collectVideoFiles(fullPath);
 
-    const mediaFiles = allFiles.filter(filepath => {
-      const ext = path.extname(filepath).toLowerCase();
-      return ['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(ext);
-    });
-
-    return mediaFiles.map(filepath => {
-      const file = path.basename(filepath);
-      const dir = path.dirname(filepath);
+    return await mapLimit(videos, 32, async ({ file, dir, siblings }) => {
+      const filepath = path.join(dir, file);
       let mtimeMs = 0;
+      let size = 0;
       try {
-        mtimeMs = fs.statSync(filepath).mtimeMs;
+        const st = await fs.promises.stat(filepath);
+        mtimeMs = st.mtimeMs;
+        size = st.size;
       } catch {
-        mtimeMs = 0;
+        // keep defaults
       }
-      // Clean up pirate group tags like [AnimePahe], remove extension, and replace underscores with spaces
-      let cleanName = file.replace(/\[.*?\]/g, '').trim(); // Remove brackets
-      cleanName = path.basename(cleanName, path.extname(cleanName)); // Remove extension
-      cleanName = cleanName.replace(/[_\.]+/g, ' ').trim(); // Replace underscores/dots with spaces
-      // Sometimes it leaves leading hyphens like "- 01 1080p"
+
+      // Strip release-group tags like [AnimePahe], the extension, and _/. separators.
+      let cleanName = file.replace(/\[.*?\]/g, '').trim();
+      cleanName = path.basename(cleanName, path.extname(cleanName));
+      cleanName = cleanName.replace(/[_\.]+/g, ' ').trim();
       cleanName = cleanName.replace(/^[-\s]+/, '');
-      
-      // Check for offline metadata/artwork
+
+      // Offline artwork/metadata next to the file.
       const baseNoExt = path.basename(file, path.extname(file));
-      const posterPath = path.join(dir, 'poster.jpg');
-      const fanartPath = path.join(dir, 'fanart.jpg');
-      const nfoPath = path.join(dir, `${baseNoExt}.nfo`);
-      const movieNfoPath = path.join(dir, 'movie.nfo');
-      
-      const localPoster = fs.existsSync(posterPath) ? `file:///${posterPath.replace(/\\/g, '/')}` : null;
-      const localFanart = fs.existsSync(fanartPath) ? `file:///${fanartPath.replace(/\\/g, '/')}` : null;
-      
+      const localPoster = siblings.has('poster.jpg') ? toFileUrl(path.join(dir, 'poster.jpg')) : null;
+      const localFanart = siblings.has('fanart.jpg') ? toFileUrl(path.join(dir, 'fanart.jpg')) : null;
+      const nfoName = siblings.has(`${baseNoExt}.nfo`.toLowerCase())
+        ? `${baseNoExt}.nfo`
+        : siblings.has('movie.nfo') ? 'movie.nfo' : null;
       let localNfoContent = null;
-      if (fs.existsSync(nfoPath)) {
-        localNfoContent = fs.readFileSync(nfoPath, 'utf8');
-      } else if (fs.existsSync(movieNfoPath)) {
-        localNfoContent = fs.readFileSync(movieNfoPath, 'utf8');
+      if (nfoName) {
+        try {
+          localNfoContent = await fs.promises.readFile(path.join(dir, nfoName), 'utf8');
+        } catch {
+          // unreadable NFO: ignore
+        }
       }
-      
-      const scanRootName = path.basename(fullPath);
+
       const rel = path.relative(fullPath, filepath).replace(/\\/g, '/');
       const firstSegment = rel.includes('/') ? rel.split('/')[0] : '';
       const relativePath = !rel.includes('/') || isSeasonFolderName(firstSegment)
@@ -456,7 +506,7 @@ ipcMain.handle('scan-directory', async (event, dirPath) => {
         : rel;
 
       return {
-        name: cleanName || file, // Fallback to raw file if regex wipes it completely
+        name: cleanName || file, // fall back to the raw name if cleaning empties it
         path: filepath,
         relativePath,
         folderName: dir !== fullPath ? path.basename(dir) : undefined,
@@ -464,11 +514,12 @@ ipcMain.handle('scan-directory', async (event, dirPath) => {
         localFanart,
         localNfoContent,
         mtimeMs,
+        size,
       };
     });
   } catch (error) {
-    console.error("Error scanning directory:", error);
-    return [];
+    console.error('Error scanning directory:', error);
+    return null;
   }
 });
 
@@ -510,6 +561,8 @@ ipcMain.handle('play-in-external-player', async (event, playerPath, videoPath) =
 ipcMain.handle('probe-media', async (event, videoPath) => {
   return probeMediaAudio(videoPath);
 });
+
+ipcMain.handle('probe-media-resolution', async (_event, videoPath) => probeMediaResolution(videoPath));
 
 ipcMain.handle('probe-media-duration', async (event, videoPath) => {
   return probeMediaDuration(videoPath);

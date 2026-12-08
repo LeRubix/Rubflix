@@ -18,6 +18,7 @@ type ScannedFile = {
   localFanart?: string | null;
   localNfoContent?: string | null;
   mtimeMs?: number;
+  size?: number;
 };
 
 function needsEnrich(f: LocalFile | undefined): boolean {
@@ -123,6 +124,7 @@ function toScannedFile(file: LocalFile): ScannedFile {
     localFanart: file.localFanart,
     localNfoContent: file.localNfoContent,
     mtimeMs: file.dateModified,
+    size: file.size,
   };
 }
 

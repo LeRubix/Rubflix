@@ -2,7 +2,12 @@ import type { LocalFile } from '../components/NetflixUI';
 import { getPlayerDisplayTitle, getLibraryDisplayTitle } from './displayTitle';
 import { deleteWatchHistoryThumb, setWatchHistoryThumb } from './thumbnailCache';
 
-const MAX_ENTRIES = 500;
+import { historyThresholdSeconds } from './playbackTracker';
+import { cacheKey, getTMDBLookupOptions, isAniListVideo } from './tmdb';
+import { isTmdbDisabled } from './mediaOverrides';
+
+/** Playing the same file again within this window extends its entry instead of adding one. */
+const MERGE_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 export interface WatchHistoryEntry {
   id: string;
@@ -19,6 +24,10 @@ export interface WatchHistoryEntry {
   year?: string;
   genre?: string;
   thumbnailKey?: string;
+  /** Seconds actually played (seeks excluded). Absent on manual / imported entries. */
+  watchedSeconds?: number;
+  /** TMDB cache key of the film / show, so recommendations still know what this was after the file is deleted. */
+  metaKey?: string;
 }
 
 type Listener = () => void;
@@ -40,15 +49,22 @@ function readList(profileId: string): WatchHistoryEntry[] {
 }
 
 function writeList(profileId: string, entries: WatchHistoryEntry[]): void {
-  localStorage.setItem(storageKey(profileId), JSON.stringify(entries));
+  try {
+    localStorage.setItem(storageKey(profileId), JSON.stringify(entries));
+  } catch (err) {
+    console.error('[watchHistory] could not save history (storage full?)', err);
+  }
   snapshotCache.set(profileId, entries);
   listeners.get(profileId)?.forEach((fn) => fn());
 }
 
 const snapshotCache = new Map<string, WatchHistoryEntry[]>();
 
+const NO_HISTORY: WatchHistoryEntry[] = [];
+
 export function getWatchHistorySnapshot(profileId: string | null): WatchHistoryEntry[] {
-  if (!profileId) return [];
+  // Same array every time: useSyncExternalStore loops forever on a fresh one.
+  if (!profileId) return NO_HISTORY;
   const cached = snapshotCache.get(profileId);
   if (cached) return cached;
   const list = readList(profileId);
@@ -66,12 +82,6 @@ export function subscribeWatchHistory(profileId: string | null, onChange: () => 
 export function episodeCodeFromFile(video: LocalFile): string | undefined {
   const m = video.name.match(/s(\d+)e(\d+)/i);
   return m ? `S${parseInt(m[1], 10)}:E${parseInt(m[2], 10)}` : undefined;
-}
-
-function isMeaningfulWatch(position: number, duration: number): boolean {
-  if (position >= 60) return true;
-  if (duration > 0 && position / duration >= 0.05) return true;
-  return false;
 }
 
 function pickThumbnail(video: LocalFile): string | null {
@@ -122,6 +132,7 @@ function buildEntryFields(
     seriesTitle,
     year: video.meta?.year,
     genre: video.meta?.genre,
+    metaKey: isTmdbDisabled(video) || isAniListVideo(video) ? undefined : cacheKey(getTMDBLookupOptions(video)),
   };
 }
 
@@ -140,21 +151,50 @@ async function pushEntries(profileId: string, entries: WatchHistoryEntry[]): Pro
   for (const entry of entries) {
     list.unshift(entry);
   }
-  if (list.length > MAX_ENTRIES) list.length = MAX_ENTRIES;
   writeList(profileId, list);
 }
 
+/**
+ * Records a play from the player. Only real viewing counts: `watchedSeconds`
+ * (time actually played, seeks excluded) must reach historyThresholdSeconds().
+ * Resuming the same file within a few hours extends its latest entry.
+ */
 export async function appendWatchHistory(
   profileId: string,
   video: LocalFile,
-  payload: { path: string; position: number; duration: number },
+  payload: { position: number; duration: number; watchedSeconds: number },
   episodeCode?: string,
 ): Promise<void> {
   const duration = payload.duration > 0 ? payload.duration : video.duration ?? 0;
   const position = Math.max(0, payload.position);
-  if (!isMeaningfulWatch(position, duration)) return;
+  const now = new Date();
 
-  let entry = buildEntryFields(video, position, duration, new Date().toISOString(), episodeCode);
+  const list = readList(profileId);
+  const prevIdx = list.findIndex((e) => e.path === video.path);
+  const prev = prevIdx >= 0 ? list[prevIdx] : undefined;
+  const resumed =
+    prev && prev.watchedSeconds != null && now.getTime() - new Date(prev.watchedAt).getTime() < MERGE_WINDOW_MS;
+
+  if (resumed && prev) {
+    const fresh = buildEntryFields(video, position, duration, now.toISOString(), episodeCode);
+    list.splice(prevIdx, 1);
+    list.unshift({
+      ...prev,
+      watchedAt: fresh.watchedAt,
+      position: fresh.position,
+      duration: fresh.duration,
+      percent: fresh.percent,
+      completed: prev.completed || fresh.completed,
+      watchedSeconds: (prev.watchedSeconds ?? 0) + payload.watchedSeconds,
+    });
+    writeList(profileId, list);
+    return;
+  }
+
+  if (payload.watchedSeconds < historyThresholdSeconds(duration)) return;
+
+  let entry = buildEntryFields(video, position, duration, now.toISOString(), episodeCode);
+  entry = { ...entry, watchedSeconds: payload.watchedSeconds };
   entry = await attachThumb(entry, video);
   await pushEntries(profileId, [entry]);
 }

@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   playInExternalPlayer: (playerPath, videoPath) => ipcRenderer.invoke('play-in-external-player', playerPath, videoPath),
   probeMedia: (videoPath) => ipcRenderer.invoke('probe-media', videoPath),
   probeMediaDuration: (videoPath) => ipcRenderer.invoke('probe-media-duration', videoPath),
+  probeMediaResolution: (videoPath) => ipcRenderer.invoke('probe-media-resolution', videoPath),
   probeTracks: (videoPath) => ipcRenderer.invoke('probe-tracks', videoPath),
   findSubtitleFiles: (videoPath) => ipcRenderer.invoke('find-subtitle-files', videoPath),
   selectSubtitleFile: () => ipcRenderer.invoke('select-subtitle-file'),

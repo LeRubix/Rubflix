@@ -5,6 +5,7 @@ import {
   fetchTMDBDetailsForVideo,
   getCachedForVideo,
   getTMDBMetadataForVideo,
+  hasFullDetails,
   type TMDBResult,
 } from '../utils/tmdb';
 
@@ -31,8 +32,8 @@ export function useTMDBDetails(video: LocalFile | null | undefined): TMDBResult 
 
     const load = async () => {
       const cached = getCachedForVideo(video);
-      if (cached?.detailsFetched) {
-        if (!cancelled) setTmdb(cached);
+      if (hasFullDetails(cached)) {
+        if (!cancelled) setTmdb(cached ?? null);
         return;
       }
 
@@ -44,7 +45,7 @@ export function useTMDBDetails(video: LocalFile | null | undefined): TMDBResult 
           setTmdb(null);
           return;
         }
-        if (searchResult.detailsFetched) {
+        if (hasFullDetails(searchResult)) {
           setTmdb(searchResult);
           return;
         }
