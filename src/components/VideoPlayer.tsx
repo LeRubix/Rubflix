@@ -110,6 +110,7 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
           startTime: session.startTime > 5 ? session.startTime : 0,
           subtitleStyle: subtitleStyleToMpv(style),
           volumeLevelling: loadSettings().volumeLevelling ?? 'auto',
+          scrubPreviews: loadSettings().scrubPreviews !== false,
         };
         if (subPref?.type === 'off' || subPref?.type === 'external' || (!subPref && external.length > 0)) {
           options.subtitleId = 'no';

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { loadSettings } from '../utils/settings';
 import {
   ArrowLeft, Play, Pause, RotateCcw, RotateCw, Volume1, Volume2, VolumeX,
   Maximize, Minimize, SkipBack, SkipForward, Captions, Gauge,
@@ -153,7 +154,8 @@ type ScrubThumb = { url: string; time: number; exact: boolean };
  */
 function useScrubThumbnail(time: number | null): ScrubThumb | null {
   const [thumb, setThumb] = useState<ScrubThumb | null>(null);
-  const second = time == null ? null : Math.round(time);
+  const [enabled] = useState(() => loadSettings().scrubPreviews !== false);
+  const second = !enabled || time == null ? null : Math.round(time);
   useEffect(() => {
     if (second == null || !window.electronAPI?.playerThumbnail) return;
     let cancelled = false;

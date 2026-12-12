@@ -103,6 +103,8 @@ declare global {
     externalSubtitle?: string;
     subtitleStyle?: SubtitleStyleOptions;
     volumeLevelling?: 'auto' | 'always' | 'off';
+    /** false: don't generate progress bar previews. */
+    scrubPreviews?: boolean;
   }
 
   interface Window {

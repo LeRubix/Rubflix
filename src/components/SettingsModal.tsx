@@ -52,6 +52,8 @@ export interface Settings {
   hideHeaderIcon?: boolean;
   /** Evens out quiet film mixes. auto: only when listening in stereo (headphones, TV, PC speakers). */
   volumeLevelling?: 'auto' | 'always' | 'off';
+  /** Thumbnail previews when hovering the player's progress bar. */
+  scrubPreviews?: boolean;
   /** 2: uiScale is relative to the larger 1.15 base (v1.5.1+). */
   uiScaleVersion?: number;
 }
@@ -670,6 +672,15 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                     </div>
                   </div>
                 )}
+                <Row
+                  title="Progress bar previews"
+                  description="A thumbnail of the scene as you hover over the progress bar. Off saves some CPU."
+                >
+                  <Toggle
+                    checked={settings.scrubPreviews !== false}
+                    onChange={(v) => setSettings({ ...settings, scrubPreviews: v })}
+                  />
+                </Row>
               </Group>
 
               <Group title="Sound">
@@ -677,10 +688,10 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                   title="Volume levelling"
                   description={
                     (settings.volumeLevelling ?? 'auto') === 'auto'
-                      ? 'Lifts quiet films in stereo. Surround systems get the original mix.'
+                      ? 'Lifts quiet scenes and caps loud ones on headphones, TVs and PC speakers, keeping dialogue clear. Surround sound systems get the original mix.'
                       : settings.volumeLevelling === 'always'
-                        ? 'Lifts quiet films everywhere, keeping every surround channel.'
-                        : 'The original mix, untouched. Quiet films may need a boost.'
+                        ? 'Lifts quiet scenes and caps loud ones on every setup, surround sound systems included, with every channel kept. Good for late nights.'
+                        : "Every film plays its original mix, untouched. Quiet films may need the volume boost."
                   }
                 >
                   <ThemedSelect
@@ -993,7 +1004,7 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
               <Group title="Credits">
                 <Row
                   title="Active fork"
-                  description="Rubflix by LeRubix · ongoing development and most of today's features"
+                  description="Rubflix by LeRubix · active development"
                 >
                   <a href={REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
                     GitHub
@@ -1001,7 +1012,7 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                 </Row>
                 <Row
                   title="Original project"
-                  description="Kudflix by NekoIsUnavailable · the base this app is built on"
+                  description="Kudflix by NekoIsUnavailable · the app this is built on"
                 >
                   <a href={ORIGINAL_REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
                     GitHub
@@ -1073,7 +1084,7 @@ function Row({ title, description, disabled = false, children }: { title: string
     <div className={`flex items-center justify-between gap-6 px-4 py-3.5 ${disabled ? 'opacity-40 pointer-events-none' : ''}`} aria-disabled={disabled || undefined}>
       <div className="min-w-0">
         <p className="text-sm text-white">{title}</p>
-        {description && <p className="text-xs text-gray-400 mt-0.5 truncate" title={description}>{description}</p>}
+        {description && <p className="text-xs text-gray-400 mt-0.5 leading-snug text-pretty [overflow-wrap:anywhere]">{description}</p>}
       </div>
       <div className="shrink-0">{children}</div>
     </div>

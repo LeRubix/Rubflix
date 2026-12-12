@@ -71,6 +71,7 @@ const DEFAULT_SETTINGS: Settings = {
   appIcon: 'default' as const,
   hideHeaderIcon: false,
   volumeLevelling: 'auto' as const,
+  scrubPreviews: true,
   uiScaleVersion: 2,
 };
 
@@ -130,6 +131,7 @@ export function loadSettings(): Settings {
         hideHeaderIcon: parsed.hideHeaderIcon === true,
         volumeLevelling:
           parsed.volumeLevelling === 'always' || parsed.volumeLevelling === 'off' ? parsed.volumeLevelling : 'auto',
+        scrubPreviews: parsed.scrubPreviews !== false,
       };
     }
 

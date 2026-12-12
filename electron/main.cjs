@@ -693,8 +693,12 @@ ipcMain.handle('player-thumbnail', async (_event, time) => thumbnailer?.request(
 ipcMain.handle('player-open', async (event, filePath, options) => {
   try {
     await mpvController.open(getVideoHwnd(), filePath, options || {});
-    thumbnailer ??= new Thumbnailer();
-    thumbnailer.start(filePath);
+    if (options?.scrubPreviews === false) {
+      thumbnailer?.stop();
+    } else {
+      thumbnailer ??= new Thumbnailer();
+      thumbnailer.start(filePath);
+    }
     return { ok: true, state: mpvController.getState() };
   } catch (err) {
     console.error('[player-open]', err);
