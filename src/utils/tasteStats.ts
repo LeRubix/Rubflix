@@ -1,11 +1,13 @@
 import type { LocalFile } from '../components/NetflixUI';
 import type { WatchHistoryEntry } from './watchHistory';
-import { collectSeeds, entrySeconds } from './recommendations';
+import { collectSeeds, entrySeconds, localDay, type Seed } from './recommendations';
+import { cachedMeta, normaliseTitle, type LetterboxdFilm } from './letterboxd';
 
 /**
  * What the profile's history says about its viewing, for the Stats page. Built
  * from the same grouping the recommendations use, so what the user sees here is
- * what drives "Recommended for You".
+ * what drives "Recommended for You". An imported Letterboxd diary adds the films
+ * watched elsewhere; a film in both counts once.
  */
 
 export interface StatBar {
@@ -32,6 +34,32 @@ export interface WeekStat {
   seconds: number;
 }
 
+export interface YearStat {
+  year: number;
+  films: number;
+}
+
+export interface RatingStats {
+  count: number;
+  average: number;
+  /** Half-star buckets 0.5 … 5. */
+  buckets: { stars: number; count: number }[];
+  /** Directors with at least two rated films, best average first. */
+  directors: { name: string; average: number; films: number }[];
+}
+
+export interface LetterboxdStats {
+  films: number;
+  /** Films only known from Letterboxd. */
+  added: number;
+  /** Films also in this profile's history (counted once). */
+  overlap: number;
+  /** Diary watches of films in history that don't line up with a watch here (cinema, other services...). */
+  extraWatches: number;
+  /** Time added from Letterboxd, estimated from TMDB runtimes. */
+  estimatedSeconds: number;
+}
+
 export interface TasteStats {
   totalSeconds: number;
   titles: number;
@@ -47,6 +75,9 @@ export interface TasteStats {
   actors: PersonStat[];
   topTitles: TitleStat[];
   weeks: WeekStat[];
+  years: YearStat[];
+  ratings: RatingStats | null;
+  letterboxd: LetterboxdStats | null;
 }
 
 const WEEKS = 12;
@@ -56,6 +87,12 @@ function startOfWeek(d: Date): Date {
   const s = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   s.setDate(s.getDate() - ((s.getDay() + 6) % 7)); // Monday
   return s;
+}
+
+/** YYYY-MM-DD as a local date. */
+function parseDay(day: string): Date {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d);
 }
 
 function rankShares(weights: Map<string, number>, total: number, limit: number): StatBar[] {
@@ -74,11 +111,19 @@ function rankPeople(people: Map<string, { name: string; weight: number; titles: 
 
 export type StatsFilter = 'all' | 'movies' | 'series';
 
+/** A diary date within a day of a watch here is the same viewing (time zones, late nights). */
+function nearAny(day: string, days: Set<string>): boolean {
+  if (days.has(day)) return true;
+  const t = parseDay(day).getTime();
+  return days.has(localDay(new Date(t - DAY_MS))) || days.has(localDay(new Date(t + DAY_MS)));
+}
+
 export function buildTasteStats(
   movies: LocalFile[],
   series: LocalFile[],
   history: WatchHistoryEntry[],
   filter: StatsFilter = 'all',
+  letterboxd: LetterboxdFilm[] = [],
 ): TasteStats {
   const local = history.filter(
     (e) =>
@@ -89,6 +134,137 @@ export function buildTasteStats(
     (s) => filter === 'all' || (filter === 'series') === s.isSeries,
   );
 
+  // Weekly activity, Monday-start weeks, oldest first.
+  const thisWeek = startOfWeek(new Date());
+  const weeks: WeekStat[] = Array.from({ length: WEEKS }, (_, i) => ({
+    start: new Date(thisWeek.getTime() - (WEEKS - 1 - i) * 7 * DAY_MS),
+    seconds: 0,
+  }));
+  const addToWeek = (at: Date, secs: number) => {
+    const idx = Math.floor((startOfWeek(at).getTime() - weeks[0].start.getTime()) / (7 * DAY_MS));
+    if (idx >= 0 && idx < WEEKS) weeks[idx].seconds += secs;
+  };
+  let since: Date | null = null;
+  const noteSince = (at: Date) => {
+    if (!since || at < since) since = at;
+  };
+
+  let totalSeconds = 0;
+  for (const e of local) {
+    const at = new Date(e.watchedAt);
+    if (Number.isNaN(at.getTime())) continue;
+    noteSince(at);
+    const secs = entrySeconds(e);
+    totalSeconds += secs;
+    addToWeek(at, secs);
+  }
+
+  // Films watched per year: days a film was watched here, plus Letterboxd diary watches.
+  const filmYears = new Map<number, number>();
+  const addFilmYear = (day: string) => {
+    const y = Number(day.slice(0, 4));
+    if (y > 1900) filmYears.set(y, (filmYears.get(y) ?? 0) + 1);
+  };
+  for (const s of seeds) if (!s.isSeries) s.watchDays.forEach(addFilmYear);
+
+  // --- Letterboxd ---
+  let lbStats: LetterboxdStats | null = null;
+  let ratings: RatingStats | null = null;
+  const lbFilms = filter === 'series' ? [] : letterboxd;
+  if (lbFilms.length) {
+    const byMovieId = new Map<number, Seed>();
+    const byTitle = new Map<string, Seed>();
+    for (const s of seeds) {
+      if (s.isSeries) continue;
+      const id = s.features.meta?.movieId;
+      if (id) byMovieId.set(id, s);
+      const t = normaliseTitle(s.title);
+      const y = s.features.year || s.features.meta?.year || '';
+      byTitle.set(`${t}|${y}`, s);
+      if (!byTitle.has(`${t}|`)) byTitle.set(`${t}|`, s);
+    }
+
+    lbStats = { films: lbFilms.length, added: 0, overlap: 0, extraWatches: 0, estimatedSeconds: 0 };
+    for (const film of lbFilms) {
+      const meta = cachedMeta(film) ?? null;
+      const year = film.year || meta?.year || undefined;
+      const title = normaliseTitle(film.name);
+      const match =
+        (meta?.movieId ? byMovieId.get(meta.movieId) : undefined) ??
+        byTitle.get(`${title}|${year ?? ''}`) ??
+        (meta ? byTitle.get(`${normaliseTitle(film.name)}|`) : undefined);
+      const runtime = (meta?.runtimeMinutes ?? 0) * 60;
+      for (const day of [...film.watchedDates, film.markedAt]) if (day) noteSince(parseDay(day));
+
+      const countWatch = (day: string | undefined) => {
+        totalSeconds += runtime;
+        lbStats!.estimatedSeconds += runtime;
+        if (day) {
+          addToWeek(parseDay(day), runtime);
+          addFilmYear(day);
+        }
+      };
+
+      if (match) {
+        lbStats.overlap++;
+        for (const day of film.watchedDates) {
+          if (nearAny(day, match.watchDays)) continue;
+          lbStats.extraWatches++;
+          match.plays++;
+          match.seconds += runtime;
+          match.watchDays.add(day);
+          countWatch(day);
+        }
+      } else {
+        lbStats.added++;
+        const days = film.watchedDates.length ? film.watchedDates : [undefined];
+        days.forEach(countWatch);
+        seeds.push({
+          title: film.name,
+          isSeries: false,
+          features: { genres: meta?.genres ?? [], meta, year, kind: 'movie' },
+          signal: 0,
+          latest: 0,
+          maxPercent: 1,
+          completed: true,
+          seconds: runtime * days.length,
+          plays: days.length,
+          watchDays: new Set(film.watchedDates),
+        });
+      }
+    }
+
+    const rated = lbFilms.filter((f) => f.rating != null);
+    if (rated.length) {
+      const buckets = Array.from({ length: 10 }, (_, i) => ({ stars: (i + 1) / 2, count: 0 }));
+      const directors = new Map<string, { sum: number; films: number }>();
+      let sum = 0;
+      for (const f of rated) {
+        const r = f.rating!;
+        sum += r;
+        buckets[Math.min(9, Math.max(0, Math.round(r * 2) - 1))].count++;
+        const director = cachedMeta(f)?.director;
+        if (director) {
+          const d = directors.get(director) ?? { sum: 0, films: 0 };
+          d.sum += r;
+          d.films++;
+          directors.set(director, d);
+        }
+      }
+      ratings = {
+        count: rated.length,
+        average: sum / rated.length,
+        buckets,
+        directors: [...directors.entries()]
+          .filter(([, d]) => d.films >= 2)
+          .map(([name, d]) => ({ name, average: d.sum / d.films, films: d.films }))
+          .sort((a, b) => b.average - a.average || b.films - a.films)
+          .slice(0, 6),
+      };
+    }
+  }
+
+  // --- Taste aggregates over every title (library history + Letterboxd) ---
   const genres = new Map<string, number>();
   const decades = new Map<string, number>();
   const kinds = new Map<string, number>();
@@ -127,24 +303,6 @@ export function buildTasteStats(
     (meta?.cast ?? []).slice(0, 5).forEach((name, i) => addPerson(actors, name, w * (1 - i * 0.15), seed.title));
   }
 
-  // Weekly activity, Monday-start weeks, oldest first.
-  const thisWeek = startOfWeek(new Date());
-  const weeks: WeekStat[] = Array.from({ length: WEEKS }, (_, i) => ({
-    start: new Date(thisWeek.getTime() - (WEEKS - 1 - i) * 7 * DAY_MS),
-    seconds: 0,
-  }));
-  let since: Date | null = null;
-  let totalSeconds = 0;
-  for (const e of local) {
-    const at = new Date(e.watchedAt);
-    if (Number.isNaN(at.getTime())) continue;
-    if (!since || at < since) since = at;
-    const secs = entrySeconds(e);
-    totalSeconds += secs;
-    const idx = Math.floor((startOfWeek(at).getTime() - weeks[0].start.getTime()) / (7 * DAY_MS));
-    if (idx >= 0 && idx < WEEKS) weeks[idx].seconds += secs;
-  }
-
   const seriesSeeds = seeds.filter((s) => s.isSeries);
   const movieSeeds = seeds.filter((s) => !s.isSeries);
 
@@ -168,5 +326,8 @@ export function buildTasteStats(
       .slice(0, 6)
       .map((s) => ({ title: s.title, seconds: s.seconds, isSeries: s.isSeries, plays: s.plays, item: s.item })),
     weeks,
+    years: [...filmYears.entries()].sort((a, b) => a[0] - b[0]).map(([year, films]) => ({ year, films })),
+    ratings,
+    letterboxd: lbStats,
   };
 }

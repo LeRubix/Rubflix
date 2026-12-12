@@ -85,31 +85,110 @@ const parseSize = (text) => {
   return width > 0 && height > 0 ? { width, height } : null;
 };
 
+const channelsOf = (count, layout) => {
+  const named = typeof layout === 'string' ? layout.replace(/\(.*\)$/, '') : '';
+  if (/^\d\.\d(\.\d)?$/.test(named)) return named;
+  if (named === 'stereo' || count === 2) return 'stereo';
+  if (named === 'mono' || count === 1) return 'mono';
+  if (count === 6) return '5.1';
+  if (count === 8) return '7.1';
+  return count > 0 ? `${count}ch` : null;
+};
+
 /**
- * Width and height of the main video stream, or null. Uses ffprobe when it's
- * installed, otherwise the bundled mpv (reads the header and one frame, ~0.5 s).
+ * What the playback badges show: resolution, HDR format and the main audio
+ * track's format. ffprobe when installed, otherwise the bundled mpv (no HDR10+).
+ *
+ * { width, height, hdr: 'dolby-vision' | 'hdr10+' | 'hdr10' | 'hlg' | null,
+ *   dvProfile?, hdr10Plus?, audio: { codec, profile, channels } | null }
  */
-async function probeMediaResolution(videoPath) {
+async function probeMediaFormat(videoPath) {
   if (!videoPath || typeof videoPath !== 'string' || /^https?:\/\//.test(videoPath)) return null;
 
-  const fromFfprobe = parseSize(await runFfprobe([
+  const json = await runFfprobe([
     '-v', 'error',
-    '-select_streams', 'v:0',
-    '-show_entries', 'stream=width,height',
-    '-of', 'csv=s=x:p=0',
+    '-show_entries',
+    'stream=index,codec_type,codec_name,profile,width,height,channels,channel_layout,color_transfer:' +
+      'stream_disposition=default,attached_pic:stream_side_data=side_data_type,dv_profile',
+    '-of', 'json',
     videoPath,
-  ]));
-  if (fromFfprobe) return fromFfprobe;
+  ]);
+  let streams = null;
+  try {
+    streams = json ? JSON.parse(json).streams : null;
+  } catch {
+    streams = null;
+  }
 
+  if (Array.isArray(streams)) {
+    const video = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+    const audios = streams.filter((s) => s.codec_type === 'audio');
+    const audio = audios.find((s) => s.disposition?.default) ?? audios[0];
+    if (!video?.width) return null;
+
+    const dovi = (video.side_data_list || []).find((d) => /DOVI/i.test(d.side_data_type || ''));
+    let hdr = null;
+    let hdr10Plus = false;
+    if (video.color_transfer === 'smpte2084') {
+      // HDR10+ is per-frame metadata: check the first frame (~0.1 s).
+      const frame = await runFfprobe([
+        '-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#1',
+        '-show_entries', 'frame_side_data=side_data_type', '-of', 'csv=p=0', videoPath,
+      ]);
+      hdr10Plus = /HDR10\+|SMPTE2094-40/i.test(frame || '');
+      hdr = hdr10Plus ? 'hdr10+' : 'hdr10';
+    } else if (video.color_transfer === 'arib-std-b67') {
+      hdr = 'hlg';
+    }
+    if (dovi) hdr = 'dolby-vision';
+
+    return {
+      width: video.width,
+      height: video.height,
+      hdr,
+      ...(dovi?.dv_profile != null && { dvProfile: dovi.dv_profile }),
+      ...(hdr10Plus && { hdr10Plus: true }),
+      audio: audio
+        ? {
+            codec: audio.codec_name || null,
+            profile: audio.profile && audio.profile !== 'unknown' ? audio.profile : null,
+            channels: channelsOf(audio.channels, audio.channel_layout),
+          }
+        : null,
+    };
+  }
+
+  // No ffprobe: the bundled mpv reads the header and one frame (~0.5 s).
   const mpv = getMpvConsolePath();
   if (!mpv) return null;
+  const sep = '|~|';
   const out = await runTool(mpv, [
     '--no-config', '--vo=null', '--ao=null', '--frames=1', '--quiet',
-    '--term-playing-msg=KUDFLIX_RES=${current-tracks/video/demux-w}x${current-tracks/video/demux-h}',
+    `--term-playing-msg=KUDFLIX_FMT=${[
+      '${current-tracks/video/demux-w}x${current-tracks/video/demux-h}',
+      '${current-tracks/video/dolby-vision-profile:}',
+      '${video-params/gamma:}',
+      '${current-tracks/audio/codec:}',
+      '${current-tracks/audio/codec-profile:}',
+      '${current-tracks/audio/demux-channel-count:0}',
+      '${current-tracks/audio/demux-channels:}',
+    ].join(sep)}`,
     '--', videoPath,
   ]);
-  const line = /KUDFLIX_RES=(\d+x\d+)/.exec(out || '');
-  return line ? parseSize(line[1]) : null;
+  const line = /KUDFLIX_FMT=([^\r\n]*)/.exec(out || '');
+  if (!line) return null;
+  const [size, dvProfile, gamma, codec, profile, count, layout] = line[1].split(sep);
+  const dims = parseSize(size);
+  if (!dims) return null;
+  const hdr = dvProfile ? 'dolby-vision' : gamma === 'pq' ? 'hdr10' : gamma === 'hlg' ? 'hlg' : null;
+  return {
+    ...dims,
+    hdr,
+    ...(dvProfile && { dvProfile: Number(dvProfile) }),
+    audio: codec
+      ? { codec, profile: profile || null, channels: channelsOf(Number(count), layout) }
+      : null,
+  };
 }
 
 async function probeMediaAudio(videoPath) {
@@ -244,7 +323,7 @@ function findSubtitleFiles(videoPath) {
 module.exports = {
   probeMediaAudio,
   probeMediaDuration,
-  probeMediaResolution,
+  probeMediaFormat,
   probeTracks,
   findSubtitleFiles,
   SUBTITLE_EXTENSIONS,

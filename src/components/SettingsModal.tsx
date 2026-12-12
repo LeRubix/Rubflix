@@ -13,6 +13,7 @@ import {
   isUsingDefaultTmdbApiKey,
   truncateAppName,
   DEFAULT_APP_NAME,
+  uiZoom,
 } from '../utils/settings';
 import { normalizeStoredProfiles } from '../utils/profiles';
 import {
@@ -49,6 +50,10 @@ export interface Settings {
   watchOnlineNav?: 'text' | 'icon' | 'hidden';
   appIcon?: 'default' | 'alternate';
   hideHeaderIcon?: boolean;
+  /** Evens out quiet film mixes. auto: only when listening in stereo (headphones, TV, PC speakers). */
+  volumeLevelling?: 'auto' | 'always' | 'off';
+  /** 2: uiScale is relative to the larger 1.15 base (v1.5.1+). */
+  uiScaleVersion?: number;
 }
 
 const RECENT_COLORS = ['#E50914', '#003e8f', '#bc13fe', '#555555', '#7b4cff'];
@@ -68,7 +73,7 @@ const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] 
 ];
 
 const REPO_URL = 'https://github.com/LeRubix/Rubflix';
-const FORK_REPO_URL = 'https://github.com/NekoIsUnavailable/Kudflix';
+const ORIGINAL_REPO_URL = 'https://github.com/NekoIsUnavailable/Kudflix';
 
 export function SettingsModal({ onClose, onSave, currentSettings, activeProfileId: _activeProfileId, initialTab = 'library', onScanLibrary, librarySyncing = false, appUpdateInfo = null }: { 
   onClose: () => void, 
@@ -315,7 +320,7 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
     },
   ];
 
-  const scale = currentSettings.uiScale || 1;
+  const scale = uiZoom(currentSettings.uiScale || 1);
 
   return (
     <>
@@ -667,6 +672,31 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                 )}
               </Group>
 
+              <Group title="Sound">
+                <Row
+                  title="Volume levelling"
+                  description={
+                    (settings.volumeLevelling ?? 'auto') === 'auto'
+                      ? 'Lifts quiet films in stereo. Surround systems get the original mix.'
+                      : settings.volumeLevelling === 'always'
+                        ? 'Lifts quiet films everywhere, keeping every surround channel.'
+                        : 'The original mix, untouched. Quiet films may need a boost.'
+                  }
+                >
+                  <ThemedSelect
+                    value={settings.volumeLevelling ?? 'auto'}
+                    onChange={(v) => setSettings({ ...settings, volumeLevelling: v })}
+                    options={[
+                      { value: 'auto', label: 'Stereo only' },
+                      { value: 'always', label: 'Always' },
+                      { value: 'off', label: 'Off' },
+                    ]}
+                    className="w-auto"
+                    buttonClassName="w-auto min-w-[9rem]"
+                  />
+                </Row>
+              </Group>
+
               <Group title="Discord">
                 <Row title="Rich Presence" description="Show what you're watching on your Discord profile.">
                   <Toggle
@@ -961,22 +991,25 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
               </Group>
 
               <Group title="Credits">
-                <div className="px-4 py-3.5 space-y-2 text-sm text-gray-400">
-                  <p>
-                    Playback powered by{' '}
-                    <a href="https://mpv.io" target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">mpv</a> (LGPL-2.1).
-                  </p>
-                  <p>
-                    Audio engine and player enhancements by{' '}
-                    <a href="https://github.com/LeRubix" target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">LeRubix</a>{' '}
-                    via <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">Rubflix</a>.
-                  </p>
-                  <p>
-                    Source:{' '}
-                    <a href={FORK_REPO_URL} target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">
-                      github.com/NekoIsUnavailable/Kudflix
-                    </a>
-                  </p>
+                <Row
+                  title="Active fork"
+                  description="Rubflix by LeRubix · ongoing development and most of today's features"
+                >
+                  <a href={REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
+                    GitHub
+                  </a>
+                </Row>
+                <Row
+                  title="Original project"
+                  description="Kudflix by NekoIsUnavailable · the base this app is built on"
+                >
+                  <a href={ORIGINAL_REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
+                    GitHub
+                  </a>
+                </Row>
+                <div className="px-4 py-3.5 text-sm text-gray-400">
+                  Playback powered by{' '}
+                  <a href="https://mpv.io" target="_blank" rel="noreferrer" className="text-gray-200 underline hover:text-white">mpv</a> (LGPL-2.1).
                 </div>
               </Group>
             </>

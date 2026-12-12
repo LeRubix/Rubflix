@@ -16,6 +16,7 @@ import {
 } from '../utils/subtitles';
 
 import { resolveOutroWindowSeconds } from '../utils/showSkip';
+import { loadSettings } from '../utils/settings';
 import { notePlayback } from '../utils/playbackTracker';
 const PROGRESS_SAVE_MS = 5000;
 const VOLUME_WHEEL_STEP = 5;
@@ -108,6 +109,7 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
           mute,
           startTime: session.startTime > 5 ? session.startTime : 0,
           subtitleStyle: subtitleStyleToMpv(style),
+          volumeLevelling: loadSettings().volumeLevelling ?? 'auto',
         };
         if (subPref?.type === 'off' || subPref?.type === 'external' || (!subPref && external.length > 0)) {
           options.subtitleId = 'no';
@@ -373,7 +375,10 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
   }, [state.eof, session.next, nextDismissed, playNext]);
 
   const audioTracks = state.tracks.filter((t) => t.type === 'audio');
-  const subtitleTracks = state.tracks.filter((t) => t.type === 'sub');
+  // Subtitle files first, newest first (an imported file is added last), then the video's own tracks.
+  const subtitleTracks = state.tracks
+    .filter((t) => t.type === 'sub')
+    .sort((a, b) => Number(!!b.external) - Number(!!a.external) || (a.external ? b.id - a.id : a.id - b.id));
   const selectedAudioId =
     state.audioId ?? audioTracks.find((t) => t.selected)?.id ?? null;
   const selectedSubtitleId = subtitleTracks.find((t) => t.selected)?.id ?? null;

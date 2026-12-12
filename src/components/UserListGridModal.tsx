@@ -3,12 +3,12 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Pencil, Plus, Search, Shuffle, Trash2, X } from 'lucide-react';
 import {
-  VideoCard,
-  getVideoWatched,
+  CollectionViewToggle,
+  VideoCollection,
+  useCollectionView,
   type LocalFile,
 } from './NetflixUI';
 import { SearchFilterSidebar } from './SearchFilterSidebar';
-import { cardProgress } from '../utils/grouping';
 import type { Settings } from './SettingsModal';
 import {
   applyCatalogFilters,
@@ -87,6 +87,7 @@ export function UserListGridModal({
   const [panel, setPanel] = useState<Panel>('titles');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [sort, setSort] = useState<SortState>({ field: 'title', dir: 'asc' });
+  const [view, setView] = useCollectionView();
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
@@ -293,6 +294,9 @@ export function UserListGridModal({
                     <Shuffle className="w-4 h-4" /> Play random
                   </button>
                 )}
+                <div className="ml-auto">
+                  <CollectionViewToggle value={view} onChange={setView} />
+                </div>
               </div>
               <div className="flex-1 overflow-y-auto px-10 pl-14 pb-10 min-h-0 overscroll-contain">
                 {sortedListVideos.length === 0 ? (
@@ -300,31 +304,15 @@ export function UserListGridModal({
                     No titles yet. Use the <span className="text-gray-300">+</span> button above to add some.
                   </p>
                 ) : (
-                  <div className="pt-32 pl-4 pr-6 pb-12 overflow-visible">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-20 overflow-visible">
-                    {sortedListVideos.map((video, i) => (
-                      <div key={`${video.path}-${i}`} className="relative hover:z-[600] overflow-visible">
-                        <VideoCard
-                          video={video}
-                          onPlay={(v) => {
-                            onClose();
-                            onPlay(v);
-                          }}
-                          onInfo={(v) => {
-                            onClose();
-                            onInfo(v);
-                          }}
-                          variant="grid"
-                          enableHoverExpansion
-                          progress={cardProgress(video, progresses)}
-                          watched={getVideoWatched(video, progresses, profileId)}
-                          watchedIndicatorMode={watchedIndicatorMode}
-                          activeProfileId={profileId}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                  </div>
+                  <VideoCollection
+                    videos={sortedListVideos}
+                    view={view}
+                    onPlay={(v) => { onClose(); onPlay(v); }}
+                    onInfo={(v) => { onClose(); onInfo(v); }}
+                    progresses={progresses}
+                    activeProfileId={profileId}
+                    watchedIndicatorMode={watchedIndicatorMode}
+                  />
                 )}
               </div>
             </motion.div>
@@ -373,31 +361,15 @@ export function UserListGridModal({
                       <p className="text-sm text-gray-400 mb-4 px-8 pt-4">
                         {addCandidates.length} match{addCandidates.length !== 1 ? 'es' : ''} — use filters or search, then add in bulk.
                       </p>
-                      <div className="pt-32 pl-4 pr-6 pb-12 overflow-visible">
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-20 overflow-visible">
-                        {addCandidates.map((video, i) => (
-                          <div key={`${video.path}-${i}`} className="relative hover:z-[600] overflow-visible">
-                            <VideoCard
-                              video={video}
-                              onPlay={(v) => {
-                                onClose();
-                                onPlay(v);
-                              }}
-                              onInfo={(v) => {
-                                onClose();
-                                onInfo(v);
-                              }}
-                              variant="grid"
-                              enableHoverExpansion
-                              progress={cardProgress(video, progresses)}
-                              watched={getVideoWatched(video, progresses, profileId)}
-                              watchedIndicatorMode={watchedIndicatorMode}
-                              activeProfileId={profileId}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                      </div>
+                      <VideoCollection
+                        videos={addCandidates}
+                        view={view}
+                        onPlay={(v) => { onClose(); onPlay(v); }}
+                        onInfo={(v) => { onClose(); onInfo(v); }}
+                        progresses={progresses}
+                        activeProfileId={profileId}
+                        watchedIndicatorMode={watchedIndicatorMode}
+                      />
                     </>
                   )}
                 </div>

@@ -175,7 +175,7 @@ function apiKey(): string {
   return getActiveTmdbApiKey();
 }
 
-function hasTmdbApiKey(): boolean {
+export function hasTmdbApiKey(): boolean {
   return !!apiKey().trim();
 }
 
@@ -388,7 +388,11 @@ export async function fetchTMDBDetailsForVideo(video: LocalFile): Promise<TMDBRe
     return getTMDBMetadataForVideo(video);
   }
 
-  const lookup = getTMDBLookupOptions(video);
+  return fetchTMDBDetailsForLookup(getTMDBLookupOptions(video));
+}
+
+/** Search + details (credits, runtime, IMDb id) for a title that may not be in the library. */
+export async function fetchTMDBDetailsForLookup(lookup: TMDBLookupOptions): Promise<TMDBResult | null> {
   const key = cacheKey(lookup);
 
   let base = getCachedLookup(lookup);

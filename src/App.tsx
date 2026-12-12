@@ -23,7 +23,7 @@ import { getPlayerDisplayTitle } from './utils/displayTitle';
 import { getAdjacentEpisodes } from './utils/episodeNavigation';
 import { resolveEpisodeNumbers, parseEpisodeFromText } from './utils/episodeParsing';
 import { getShowSkipSettings } from './utils/showSkip';
-import { loadSettings, saveSettings } from './utils/settings';
+import { loadSettings, saveSettings, uiZoom } from './utils/settings';
 import { StartupScreen } from './components/StartupScreen';
 import { ProfilesScreen } from './components/ProfilesScreen';
 import { ProfileMenu } from './components/ProfileMenu';
@@ -923,7 +923,7 @@ export default function App() {
     // @ts-ignore - zoom works in electron
     <div 
       className={`text-white selection:bg-accent selection:text-white pb-20 flex flex-col min-h-screen ${hasWallpaper ? '' : 'bg-[#141414]'} overflow-x-hidden relative`} 
-      style={{ zoom: settings.uiScale, minHeight: `${100 / settings.uiScale}vh` }}
+      style={{ zoom: uiZoom(settings.uiScale), minHeight: `${100 / uiZoom(settings.uiScale)}vh` }}
     >
       
       {/* Startup Screen */}
@@ -1054,7 +1054,7 @@ export default function App() {
             <div
               className="relative w-full overflow-hidden"
               style={{
-                height: `${85 / settings.uiScale}vh`,
+                height: `${85 / uiZoom(settings.uiScale)}vh`,
                 ...(hasWallpaper && {
                   maskImage: 'linear-gradient(to bottom, #000 60%, transparent)',
                   WebkitMaskImage: 'linear-gradient(to bottom, #000 60%, transparent)',

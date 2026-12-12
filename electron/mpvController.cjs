@@ -91,6 +91,36 @@ function mpvCacheArgs() {
   }
 }
 
+// --- Volume levelling ---
+// Film mixes are made for cinemas and home theatres: dialogue sits around
+// -27..-32 LUFS with 10+ dB of unused headroom, and the standard downmix puts
+// the centre (dialogue) channel at -3 dB. On stereo outputs that means
+// reaching for the volume boost. Levelling fixes this without touching
+// surround playback by default:
+//   - stereo/mono output: downmix with the centre at full level, then a gentle
+//     channel-linked compressor (1.5:1 above -26 dB, +7 dB make-up) and a
+//     -1 dBFS limiter. Measured: about +8 dB on quiet mixes, loudness range
+//     trimmed only ~10-15%, limiter rarely active.
+//   - surround output: left alone ('auto'), or the same compressor on every
+//     channel with the layout kept ('always').
+const LEVEL_DOWNMIX = 'aresample=ochl=stereo:clev=1:rematrix_maxval=1000';
+const LEVEL_COMPRESS =
+  'acompressor=threshold=-26dB:ratio=1.5:attack=25:release=400:knee=6:makeup=7dB:link=maximum:detection=rms,' +
+  'alimiter=limit=-1dB:attack=5:release=100:level=disabled';
+const LEVEL_LABEL = '@kudlevel';
+
+/**
+ * Filter for the current audio, or '' for none. `deviceChannels` is what the
+ * output takes natively (null until learnt from a multichannel track).
+ */
+function levellingFilter(mode, sourceChannels, deviceChannels) {
+  if (mode === 'off' || !sourceChannels) return '';
+  if (sourceChannels <= 2) return `${LEVEL_LABEL}:lavfi=[${LEVEL_COMPRESS}]`;
+  if (deviceChannels == null) return ''; // learn what the output takes first
+  if (deviceChannels <= 2) return `${LEVEL_LABEL}:lavfi=[${LEVEL_DOWNMIX},${LEVEL_COMPRESS}]`;
+  return mode === 'always' ? `${LEVEL_LABEL}:lavfi=[${LEVEL_COMPRESS}]` : '';
+}
+
 const OBSERVED_PROPERTIES = [
   'time-pos',
   'duration',
@@ -103,6 +133,8 @@ const OBSERVED_PROPERTIES = [
   'eof-reached',
   'track-list',
   'aid',
+  'audio-params',
+  'audio-out-params',
 ];
 
 function getMpvExecutablePath() {
@@ -157,6 +189,11 @@ class MpvController {
     this.lastProgressAt = 0;
     this.lastStallKick = 0;
     this.stallTimer = null;
+    this.levellingMode = 'auto';
+    /** Channels the audio output takes natively; kept across files for this app session. */
+    this.deviceChannels = null;
+    this.sourceChannels = 0;
+    this.appliedFilter = '';
   }
 
   /** Any state change that legitimately stops time-pos resets the stall clock. */
@@ -234,7 +271,9 @@ class MpvController {
           await this.setProperty('sid', options.subtitleId).catch(() => {});
         }
 
+        if (options.volumeLevelling) this.levellingMode = options.volumeLevelling;
         await this.command(['loadfile', filePath, 'replace']);
+        void this.applyLevelling();
 
         // loadfile can reset volume; apply after replace, including boost (>100).
         if (options.volume != null) {
@@ -269,6 +308,9 @@ class MpvController {
     this.currentHwnd = hwnd;
     this.state = initialState();
     this.state.volume = options.volume ?? 100;
+    if (options.volumeLevelling) this.levellingMode = options.volumeLevelling;
+    this.sourceChannels = 0;
+    this.appliedFilter = '';
     this.expectingExit = false;
     this.fileLoadFinished = false;
     this.resumeAfterLoad =
@@ -551,6 +593,11 @@ class MpvController {
       case 'track-list':
         if (Array.isArray(value)) s.tracks = value;
         break;
+      case 'audio-params':
+      case 'audio-out-params':
+        this.onAudioParams(name, value);
+        immediate = false;
+        break;
       case 'aid':
         if (typeof value === 'number' && Number.isFinite(value)) {
           s.audioId = value;
@@ -622,8 +669,48 @@ class MpvController {
       case 'subtitle-track': return this.setProperty('sid', value === null ? 'no' : value);
       case 'add-subtitle': return this.command(['sub-add', value.path, value.select ? 'select' : 'auto']);
       case 'subtitle-style': return this.applySubtitleStyle(value);
+      case 'volume-levelling':
+        this.levellingMode = value === 'always' || value === 'off' ? value : 'auto';
+        return this.applyLevelling();
       default: throw new Error(`Unknown player action: ${action}`);
     }
+  }
+
+  onAudioParams(name, value) {
+    const channels = Number(value?.['channel-count']) || 0;
+    if (name === 'audio-params') {
+      // Decoder output: changes with the file or audio track.
+      if (channels && channels !== this.sourceChannels) {
+        this.sourceChannels = channels;
+        void this.applyLevelling();
+      }
+      return;
+    }
+    // What reaches the device says what it takes, but only while nothing of
+    // ours downmixes, and only for a multichannel source (a stereo track plays
+    // as stereo on any output).
+    if (!channels || this.appliedFilter.includes('ochl=') || this.sourceChannels <= 2) return;
+    const learnt = channels > 2 ? channels : 2;
+    if (learnt !== this.deviceChannels) {
+      this.deviceChannels = learnt;
+      void this.applyLevelling();
+    }
+  }
+
+  async applyLevelling() {
+    const filter = levellingFilter(this.levellingMode, this.sourceChannels, this.deviceChannels);
+    if (filter === this.appliedFilter) return undefined;
+    try {
+      if (this.appliedFilter) await this.command(['af', 'remove', LEVEL_LABEL]).catch(() => {});
+      if (filter) await this.command(['af', 'add', filter]);
+      this.appliedFilter = filter;
+    } catch (err) {
+      // A filter mpv can't build must never cost the user their audio.
+      console.warn('[mpv] volume levelling unavailable:', err);
+      await this.command(['af', 'remove', LEVEL_LABEL]).catch(() => {});
+      this.appliedFilter = '';
+    }
+    return undefined;
   }
 
   async applySubtitleStyle(style = {}) {

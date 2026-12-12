@@ -33,6 +33,20 @@ export function truncateAppName(name: string): string {
 
 export const DEFAULT_APP_NAME = 'Kudflix';
 
+/** 100% interface size is drawn at this zoom (it used to be 1.0, which looked small). */
+export const UI_ZOOM_BASE = 1.15;
+
+/** CSS zoom for an interface size setting. */
+export function uiZoom(uiScale: number): number {
+  return (uiScale || 1) * UI_ZOOM_BASE;
+}
+
+/** Older settings: keep the look for anyone who had already enlarged to 115% or more. */
+function migrateUiScale(scale: number, version: unknown): number {
+  if (version === 2 || scale < UI_ZOOM_BASE - 0.001) return scale;
+  return Math.max(0.5, Math.round(scale / UI_ZOOM_BASE / 0.05) * 0.05);
+}
+
 const DEFAULT_SETTINGS: Settings = {
   accentColor: '#E50914',
   wallpaperPath: '',
@@ -56,6 +70,8 @@ const DEFAULT_SETTINGS: Settings = {
   watchOnlineNav: 'text' as const,
   appIcon: 'default' as const,
   hideHeaderIcon: false,
+  volumeLevelling: 'auto' as const,
+  uiScaleVersion: 2,
 };
 
 export function loadSettings(): Settings {
@@ -78,7 +94,8 @@ export function loadSettings(): Settings {
         appName: truncateAppName(
           parsed.appName === 'Kudflix' ? DEFAULT_APP_NAME : (parsed.appName ?? DEFAULT_SETTINGS.appName),
         ),
-        uiScale: parsed.uiScale ?? DEFAULT_SETTINGS.uiScale,
+        uiScale: migrateUiScale(parsed.uiScale ?? DEFAULT_SETTINGS.uiScale, parsed.uiScaleVersion),
+        uiScaleVersion: 2,
         useExternalPlayer: parsed.useExternalPlayer ?? false,
         externalPlayerPath: parsed.externalPlayerPath ?? '',
         movieFolders,
@@ -111,6 +128,8 @@ export function loadSettings(): Settings {
                 : 'text',
         appIcon: parsed.appIcon === 'alternate' ? 'alternate' : 'default',
         hideHeaderIcon: parsed.hideHeaderIcon === true,
+        volumeLevelling:
+          parsed.volumeLevelling === 'always' || parsed.volumeLevelling === 'off' ? parsed.volumeLevelling : 'auto',
       };
     }
 

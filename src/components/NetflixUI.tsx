@@ -1,7 +1,7 @@
 import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, memo } from 'react';
-import { useResolution, resolutionBadge, describeResolution } from '../utils/mediaCache';
+import { useMediaFormat, resolutionBadge, describeResolution, hdrBadge, audioBadge, type FormatBadge } from '../utils/mediaCache';
 import { createPortal } from 'react-dom';
-import { Play, ChevronLeft, ChevronRight, X, Edit2, Save, Shuffle, FolderOpen, Eye, EyeOff, MoreVertical, BookmarkPlus } from 'lucide-react';
+import { Play, ChevronLeft, ChevronRight, X, Edit2, Save, Shuffle, FolderOpen, Eye, EyeOff, MoreVertical, BookmarkPlus, LayoutGrid, List, MonitorPlay, Volume2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   formatTmdbGenres,
@@ -172,20 +172,59 @@ function MetaList({ items }: { items: React.ReactNode[] }) {
   );
 }
 
-/** 4K / HD / SD badge from the file's real resolution; hovering widens it to show the exact size. */
-function ResolutionBadge({ path }: { path: string | undefined }) {
-  const res = useResolution(path);
-  if (!res) return null;
+/** The Dolby double-D mark. */
+function DolbyMark({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 748 520" className={className} fill="currentColor" aria-hidden>
+      <path d="M0 0H114A210 260 0 0 1 114 520H0Z" />
+      <path d="M748 0H634A210 260 0 0 0 634 520H748Z" />
+    </svg>
+  );
+}
+
+/** Compact outlined badge; hovering widens it to reveal the detail. */
+function FormatPill({ label, detail, dolby }: FormatBadge) {
+  const name = dolby ? `Dolby ${label}` : label;
   return (
     <span
-      className="group/res inline-flex items-center border border-gray-600 hover:border-gray-400 px-1.5 py-0.5 rounded text-xs cursor-default transition-colors"
-      aria-label={`${resolutionBadge(res)}, ${describeResolution(res)}`}
+      className="group/fmt inline-flex items-center border border-gray-600 hover:border-gray-400 px-1.5 py-0.5 rounded text-xs leading-4 cursor-default transition-colors whitespace-nowrap"
+      aria-label={detail ? `${name}, ${detail}` : name}
+      title={dolby ? name : undefined}
     >
-      {resolutionBadge(res)}
-      <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-all duration-300 ease-out group-hover/res:max-w-[12rem] group-hover/res:opacity-100">
-        <span className="pl-1.5 text-gray-300">{describeResolution(res)}</span>
-      </span>
+      {dolby && <DolbyMark className="h-2.5 w-auto mr-1 shrink-0" />}
+      {label}
+      {detail && (
+        <span className="max-w-0 overflow-hidden opacity-0 transition-all duration-300 ease-out group-hover/fmt:max-w-[12rem] group-hover/fmt:opacity-100">
+          <span className="pl-1.5 text-gray-300 font-normal">{detail}</span>
+        </span>
+      )}
     </span>
+  );
+}
+
+/** Resolution, HDR format and audio format of the file that plays. */
+function PlaybackBadges({ path }: { path: string | undefined }) {
+  const format = useMediaFormat(path);
+  if (!format) return null;
+  const video = [{ label: resolutionBadge(format), detail: describeResolution(format) }, hdrBadge(format)].filter(
+    (b): b is FormatBadge => b !== null,
+  );
+  const audio = audioBadge(format);
+  return (
+    <div className="flex items-center gap-x-4 gap-y-2 flex-wrap text-gray-400 font-semibold -mt-3 mb-6">
+      <div className="flex items-center gap-2" role="group" aria-label="Video">
+        <MonitorPlay className="w-4 h-4 text-gray-500 shrink-0" aria-hidden />
+        {video.map((b) => (
+          <FormatPill key={b.label} {...b} />
+        ))}
+      </div>
+      {audio && (
+        <div className="flex items-center gap-2" role="group" aria-label="Audio">
+          <Volume2 className="w-4 h-4 text-gray-500 shrink-0" aria-hidden />
+          <FormatPill {...audio} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -267,6 +306,8 @@ export function GridViewModal({
     return sortable ? sortVideos(list, sort.field, sort.dir) : list;
   }, [videos, sort, sortable, filter, activeProfileId, mediaType, progresses]);
 
+  const [view, setView] = useCollectionView();
+
   const playRandom = () => {
     if (sortedVideos.length === 0) return;
     const pick = sortedVideos[Math.floor(Math.random() * sortedVideos.length)];
@@ -305,8 +346,7 @@ export function GridViewModal({
             </button>
           </div>
 
-          {(sortable || showRandomPlay || activeProfileId) && (
-            <div className="flex items-center gap-4 px-10 pb-6 shrink-0 flex-wrap">
+          <div className="flex items-center gap-4 px-10 pb-6 shrink-0 flex-wrap">
               {sortable && (
                 <SortControl fields={GRID_SORT_FIELDS} value={sort} onChange={setSort} menuZIndex={550} />
               )}
@@ -328,29 +368,21 @@ export function GridViewModal({
                   <Shuffle className="w-4 h-4" /> Play random
                 </button>
               )}
-            </div>
-          )}
+              <div className="ml-auto">
+                <CollectionViewToggle value={view} onChange={setView} />
+              </div>
+          </div>
 
           <div className="flex-1 overflow-y-auto px-10 pl-14 pb-10 min-h-0 overscroll-contain">
-            <div className="pt-32 pl-4 pr-6 pb-12 overflow-visible">
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-20 overflow-visible">
-              {sortedVideos.map((video, i) => (
-                <div key={`${video.path}-${i}`} className="relative hover:z-[600] overflow-visible">
-                  <VideoCard
-                    video={video}
-                    onPlay={(v) => { onClose(); onPlay(v); }}
-                    onInfo={(v) => { onClose(); onInfo(v); }}
-                    variant="grid"
-                    enableHoverExpansion
-                    progress={cardProgress(video, progresses)}
-                    watched={getVideoWatched(video, progresses, activeProfileId)}
-                    watchedIndicatorMode={watchedIndicatorMode}
-                    activeProfileId={activeProfileId}
-                  />
-                </div>
-              ))}
-            </div>
-            </div>
+            <VideoCollection
+              videos={sortedVideos}
+              view={view}
+              onPlay={(v) => { onClose(); onPlay(v); }}
+              onInfo={(v) => { onClose(); onInfo(v); }}
+              progresses={progresses}
+              activeProfileId={activeProfileId}
+              watchedIndicatorMode={watchedIndicatorMode}
+            />
           </div>
         </motion.div>
       </motion.div>
@@ -841,7 +873,6 @@ export function DetailModal({
                     !useLocalOnly && reviewScore(tmdb) && <ReviewScore tmdb={tmdb} />,
                   ]}
                 />
-                <ResolutionBadge path={video.isFolder ? video.folderFiles?.[0]?.path : video.path} />
                 {!video.isFolder && (
                   <a
                     href={letterboxdUrl(video, useLocalOnly ? null : tmdb)}
@@ -855,6 +886,7 @@ export function DetailModal({
                   </a>
                 )}
               </div>
+              <PlaybackBadges path={video.isFolder ? video.folderFiles?.[0]?.path : video.path} />
               {isEditing ? (
                 <div className="space-y-4 mb-8">
                   <div>
@@ -1415,6 +1447,213 @@ function VideoCardImpl({
 
 /** Memoized: grids re-render often (filters, progress); unchanged cards skip work. */
 export const VideoCard = memo(VideoCardImpl);
+
+// --- Grid / list views for full-page collections (expanded rows, search, lists) ---
+
+export type CollectionView = 'grid' | 'list';
+
+const COLLECTION_VIEW_KEY = 'kudflix_collection_view';
+const viewListeners = new Set<(v: CollectionView) => void>();
+
+function readCollectionView(): CollectionView {
+  return localStorage.getItem(COLLECTION_VIEW_KEY) === 'list' ? 'list' : 'grid';
+}
+
+/** One remembered choice shared by every collection page. */
+export function useCollectionView(): [CollectionView, (v: CollectionView) => void] {
+  const [view, setView] = useState<CollectionView>(readCollectionView);
+  useEffect(() => {
+    viewListeners.add(setView);
+    return () => { viewListeners.delete(setView); };
+  }, []);
+  const update = (v: CollectionView) => {
+    localStorage.setItem(COLLECTION_VIEW_KEY, v);
+    viewListeners.forEach((fn) => fn(v));
+  };
+  return [view, update];
+}
+
+export function CollectionViewToggle({ value, onChange }: { value: CollectionView; onChange: (v: CollectionView) => void }) {
+  const options: { id: CollectionView; label: string; icon: React.ReactNode }[] = [
+    { id: 'grid', label: 'Grid view', icon: <LayoutGrid className="w-4 h-4" /> },
+    { id: 'list', label: 'List view', icon: <List className="w-4 h-4" /> },
+  ];
+  return (
+    <div role="radiogroup" aria-label="View" className="flex items-stretch bg-[#242424] border border-gray-600 rounded overflow-hidden">
+      {options.map(({ id, label, icon }) => (
+        <button
+          key={id}
+          type="button"
+          role="radio"
+          aria-checked={value === id}
+          title={label}
+          aria-label={label}
+          onClick={() => onChange(id)}
+          className={`px-2.5 py-2 transition ${value === id ? 'bg-white/15 text-white' : 'text-gray-400 hover:text-white'}`}
+        >
+          {icon}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const VideoListRow = memo(function VideoListRow({
+  video,
+  onPlay,
+  onInfo,
+  progress,
+  watched,
+  activeProfileId,
+}: {
+  video: LocalFile;
+  onPlay: (v: LocalFile) => void;
+  onInfo: (v: LocalFile) => void;
+  progress?: number;
+  watched: boolean;
+  activeProfileId?: string | null;
+}) {
+  const useLocalOnly = isTmdbDisabled(video);
+  const tmdb = useTMDB(video);
+  const image = useLocalOnly ? tmdbArtwork(null, video) : tmdbArtwork(tmdb, video);
+  const year = video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined);
+  const episodes = video.isFolder ? video.folderFiles?.length ?? 0 : 0;
+  const runtime = video.isFolder
+    ? video.folderFiles?.reduce((sum, ep) => sum + (ep.duration ?? 0), 0) ?? 0
+    : video.duration ?? 0;
+  const genres = formatTmdbGenres(useLocalOnly ? null : tmdb, video.meta?.genre);
+  const synopsis = (!useLocalOnly && tmdb?.synopsis) || video.meta?.description;
+  const play = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onPlay(video.isFolder ? video : resolvePlayTarget(video));
+  };
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onInfo(video)}
+      onKeyDown={(e) => { if (e.key === 'Enter') onInfo(video); }}
+      className="group flex items-center gap-5 p-3 -mx-3 rounded-md cursor-pointer hover:bg-white/[0.06] focus-visible:bg-white/[0.06] outline-none transition-colors"
+    >
+      <div className="relative w-44 shrink-0 aspect-video rounded overflow-hidden bg-[#222]">
+        {image ? (
+          <img src={image} alt="" loading="lazy" className="w-full h-full object-cover" />
+        ) : (
+          <div className="w-full h-full bg-gradient-to-br from-gray-800 to-gray-900" />
+        )}
+        <button
+          type="button"
+          onClick={play}
+          aria-label={`Play ${getDisplayTitle(video)}`}
+          className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+        >
+          <span className="w-10 h-10 rounded-full bg-white flex items-center justify-center shadow-lg">
+            <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden>
+              <path d="M8.5 5.2v13.6a1 1 0 0 0 1.52.85l10.5-6.8a1 1 0 0 0 0-1.7l-10.5-6.8A1 1 0 0 0 8.5 5.2z" fill="black" />
+            </svg>
+          </span>
+        </button>
+        {progress != null && progress > 0 && (
+          <div className="absolute bottom-0 inset-x-0 h-1 bg-gray-600/80">
+            <div className="h-full bg-accent" style={{ width: `${Math.min(100, progress)}%` }} />
+          </div>
+        )}
+      </div>
+
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2">
+          <h3 className="text-base font-semibold text-white truncate">{getDisplayTitle(video)}</h3>
+          {watched && <Eye className="w-4 h-4 shrink-0 text-gray-400" aria-label="Watched" />}
+        </div>
+        <div className="flex items-center gap-2 text-xs text-gray-400 font-semibold mt-1 flex-wrap">
+          <MetaList
+            items={[
+              year && <span>{year}</span>,
+              episodes > 0 && <span>{episodes} {episodes === 1 ? 'Episode' : 'Episodes'}</span>,
+              runtime > 0 && <span>{formatDurationShort(runtime)}</span>,
+              !useLocalOnly && reviewScore(tmdb) && <ReviewScore tmdb={tmdb} />,
+              genres && <span className="font-normal text-gray-500">{genres}</span>,
+            ]}
+          />
+        </div>
+        {synopsis && <p className="text-sm text-gray-400 mt-1.5 line-clamp-2">{synopsis}</p>}
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+        <VideoCardListButton video={video} activeProfileId={activeProfileId} />
+        <button
+          type="button"
+          onClick={() => onInfo(video)}
+          aria-label="More info"
+          className="w-8 h-8 border-2 border-gray-500 rounded-full flex items-center justify-center hover:border-white transition text-white"
+        >
+          <ChevronRight className="w-4 h-4 rotate-90" />
+        </button>
+      </div>
+    </div>
+  );
+});
+
+/** A full-page set of titles as hover-expanding cards or as a compact list. */
+export function VideoCollection({
+  videos,
+  view,
+  onPlay,
+  onInfo,
+  progresses,
+  activeProfileId,
+  watchedIndicatorMode,
+  keyOf = (video, i) => `${video.path}-${i}`,
+}: {
+  videos: LocalFile[];
+  view: CollectionView;
+  onPlay: (v: LocalFile) => void;
+  onInfo: (v: LocalFile) => void;
+  progresses: Record<string, number>;
+  activeProfileId?: string | null;
+  watchedIndicatorMode?: Settings['watchedIndicatorMode'];
+  keyOf?: (video: LocalFile, index: number) => string;
+}) {
+  if (view === 'list') {
+    return (
+      <div className="pt-4 pb-12 pr-6 flex flex-col gap-1">
+        {videos.map((video, i) => (
+          <VideoListRow
+            key={keyOf(video, i)}
+            video={video}
+            onPlay={onPlay}
+            onInfo={onInfo}
+            progress={cardProgress(video, progresses)}
+            watched={getVideoWatched(video, progresses, activeProfileId)}
+            activeProfileId={activeProfileId}
+          />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="pt-32 pl-4 pr-6 pb-12 overflow-visible">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-20 overflow-visible">
+        {videos.map((video, i) => (
+          <div key={keyOf(video, i)} className="relative hover:z-[600] overflow-visible">
+            <VideoCard
+              video={video}
+              onPlay={onPlay}
+              onInfo={onInfo}
+              variant="grid"
+              enableHoverExpansion
+              progress={cardProgress(video, progresses)}
+              watched={getVideoWatched(video, progresses, activeProfileId)}
+              watchedIndicatorMode={watchedIndicatorMode}
+              activeProfileId={activeProfileId}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function Top10RankNumber({ rank }: { rank: number }) {
   const isOne = rank === 1;

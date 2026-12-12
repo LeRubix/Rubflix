@@ -143,6 +143,12 @@ export interface Seed {
   seconds: number;
   /** Plays (entries); episodes count individually. */
   plays: number;
+  /** Local calendar days (YYYY-MM-DD) it was watched on. */
+  watchDays: Set<string>;
+}
+
+export function localDay(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 /**
@@ -183,14 +189,14 @@ export function collectSeeds(
       if (item) {
         seed = {
           title: getLibraryDisplayTitle(item), item, isSeries: !!item.isFolder, features: itemFeatures(item),
-          signal: 0, latest: 0, maxPercent: 0, completed: false, seconds: 0, plays: 0,
+          signal: 0, latest: 0, maxPercent: 0, completed: false, seconds: 0, plays: 0, watchDays: new Set(),
         };
       } else {
         const features = orphanFeatures(e);
         if (!features) continue;
         seed = {
           title: (e.mediaType === 'episode' ? e.seriesTitle : null) || e.title, isSeries: e.mediaType === 'episode',
-          features, signal: 0, latest: 0, maxPercent: 0, completed: false, seconds: 0, plays: 0,
+          features, signal: 0, latest: 0, maxPercent: 0, completed: false, seconds: 0, plays: 0, watchDays: new Set(),
         };
       }
       seeds.set(id, seed);
@@ -201,6 +207,8 @@ export function collectSeeds(
     seed.completed ||= e.completed;
     seed.seconds += entrySeconds(e);
     seed.plays += 1;
+    const at = new Date(e.watchedAt);
+    if (!Number.isNaN(at.getTime())) seed.watchDays.add(localDay(at));
   }
   return seeds;
 }

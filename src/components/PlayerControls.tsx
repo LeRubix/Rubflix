@@ -145,6 +145,35 @@ function getCssZoom(el: HTMLElement | null): number {
   return zoom;
 }
 
+type ScrubThumb = { url: string; time: number; exact: boolean };
+
+/**
+ * Preview frame for a point on the scrub bar. Shows the nearest frame made so
+ * far straight away and keeps asking until the exact one is ready.
+ */
+function useScrubThumbnail(time: number | null): ScrubThumb | null {
+  const [thumb, setThumb] = useState<ScrubThumb | null>(null);
+  const second = time == null ? null : Math.round(time);
+  useEffect(() => {
+    if (second == null || !window.electronAPI?.playerThumbnail) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const ask = async () => {
+      const result = await window.electronAPI.playerThumbnail!(second).catch(() => null);
+      if (cancelled) return;
+      if (result) setThumb(result);
+      if ((!result || !result.exact) && ++attempts < 30) timer = setTimeout(ask, 150);
+    };
+    timer = setTimeout(ask, 30);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [second]);
+  return second == null ? null : thumb;
+}
+
 function ProgressBar({ timePos, duration, playing, speed, onSeek, onScrubbingChange }: ProgressBarProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const fillRef = useRef<HTMLDivElement>(null);
@@ -227,6 +256,7 @@ function ProgressBar({ timePos, duration, playing, speed, onSeek, onScrubbingCha
   };
 
   const tooltip = scrubTime !== null && hover ? { ...hover, time: scrubTime } : hover;
+  const thumb = useScrubThumbnail(tooltip ? tooltip.time : null);
 
   return (
     <div className="flex items-center gap-4">
@@ -258,10 +288,21 @@ function ProgressBar({ timePos, duration, playing, speed, onSeek, onScrubbingCha
         />
         {tooltip && (
           <div
-            className="absolute bottom-7 -translate-x-1/2 px-2 py-1 rounded bg-black/85 text-white text-sm font-semibold tabular-nums pointer-events-none"
-            style={{ left: `${tooltip.pct}%` }}
+            className="absolute bottom-7 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-none"
+            // Keep the preview on screen near the ends of the bar.
+            style={{ left: thumb ? `clamp(5.5rem, ${tooltip.pct}%, calc(100% - 5.5rem))` : `${tooltip.pct}%` }}
           >
-            {formatTime(tooltip.time)}
+            {thumb && (
+              <img
+                src={thumb.url}
+                alt=""
+                draggable={false}
+                className="block w-44 h-auto rounded-md border border-white/25 bg-black shadow-[0_8px_30px_rgba(0,0,0,0.7)]"
+              />
+            )}
+            <div className="px-2 py-1 rounded bg-black/85 text-white text-sm font-semibold tabular-nums">
+              {formatTime(tooltip.time)}
+            </div>
           </div>
         )}
       </div>

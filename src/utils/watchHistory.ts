@@ -341,3 +341,67 @@ export async function clearWatchHistory(profileId: string): Promise<void> {
   snapshotCache.delete(profileId);
   listeners.get(profileId)?.forEach((fn) => fn());
 }
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** A history entry from an exported file, or null if it isn't one. Unknown fields are dropped. */
+function sanitizeImportedEntry(raw: unknown): WatchHistoryEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const e = raw as Record<string, unknown>;
+  if (!isText(e.id) || !isText(e.path) || !isText(e.watchedAt) || !isText(e.title)) return null;
+  if (Number.isNaN(new Date(e.watchedAt).getTime())) return null;
+  if (e.mediaType !== 'movie' && e.mediaType !== 'episode') return null;
+  return {
+    id: e.id,
+    path: e.path,
+    watchedAt: e.watchedAt,
+    position: isNum(e.position) ? e.position : 0,
+    duration: isNum(e.duration) ? e.duration : 0,
+    percent: isNum(e.percent) ? e.percent : 0,
+    completed: e.completed === true,
+    mediaType: e.mediaType,
+    title: e.title,
+    ...(isText(e.subtitle) && { subtitle: e.subtitle }),
+    ...(isText(e.seriesTitle) && { seriesTitle: e.seriesTitle }),
+    ...(isText(e.year) && { year: e.year }),
+    ...(isText(e.genre) && { genre: e.genre }),
+    ...(isNum(e.watchedSeconds) && { watchedSeconds: e.watchedSeconds }),
+    ...(isText(e.metaKey) && { metaKey: e.metaKey }),
+  };
+}
+
+/**
+ * Adds entries from an exported file. An entry already here (same id, or the
+ * same file watched at the same moment) is skipped, so importing a file twice,
+ * or into the profile it came from, changes nothing.
+ */
+export function mergeWatchHistoryEntries(profileId: string, incoming: unknown[]): { added: number; existing: number; invalid: number } {
+  const list = readList(profileId);
+  const ids = new Set(list.map((e) => e.id));
+  const moments = new Set(list.map((e) => `${e.path}|${e.watchedAt}`));
+  let added = 0;
+  let existing = 0;
+  let invalid = 0;
+  for (const raw of incoming) {
+    const entry = sanitizeImportedEntry(raw);
+    if (!entry) {
+      invalid++;
+      continue;
+    }
+    const moment = `${entry.path}|${entry.watchedAt}`;
+    if (ids.has(entry.id) || moments.has(moment)) {
+      existing++;
+      continue;
+    }
+    ids.add(entry.id);
+    moments.add(moment);
+    list.push(entry);
+    added++;
+  }
+  if (added > 0) {
+    list.sort((a, b) => new Date(b.watchedAt).getTime() - new Date(a.watchedAt).getTime());
+    writeList(profileId, list);
+  }
+  return { added, existing, invalid };
+}

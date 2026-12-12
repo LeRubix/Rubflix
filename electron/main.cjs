@@ -2,8 +2,9 @@ const { app, BrowserWindow, ipcMain, protocol, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { MpvController } = require('./mpvController.cjs');
-const { probeMediaAudio, probeMediaDuration, probeMediaResolution, probeTracks, findSubtitleFiles } = require('./mediaUtils.cjs');
+const { probeMediaAudio, probeMediaDuration, probeMediaFormat, probeTracks, findSubtitleFiles } = require('./mediaUtils.cjs');
 const { LibraryWatcher } = require('./libraryWatcher.cjs');
+const { Thumbnailer } = require('./thumbnailer.cjs');
 const appIcon = require('./appIcon.cjs');
 const { discordRpc } = require('./discordRpc.cjs');
 const { searchOnline } = require('./onlineSearch.cjs');
@@ -13,6 +14,7 @@ const isDev = !app.isPackaged;
 let mainWindow = null;
 let playerSession = null;
 const mpvController = new MpvController();
+let thumbnailer = null; // created once the app is ready (needs the temp path)
 
 let currentIconVariant = 'default';
 
@@ -118,6 +120,7 @@ async function exitPlayer(payload) {
   try {
     playerSession = null;
     discordRpc.clear();
+    thumbnailer?.stop();
     await mpvController.close();
     if (mainWindow && !mainWindow.isDestroyed()) {
       setPlayerFullscreen(false);
@@ -192,6 +195,7 @@ function createWindow() {
 }
 
 app.on('before-quit', () => {
+  thumbnailer?.stop();
   mpvController.close();
   libraryWatcher.stop();
 });
@@ -562,7 +566,7 @@ ipcMain.handle('probe-media', async (event, videoPath) => {
   return probeMediaAudio(videoPath);
 });
 
-ipcMain.handle('probe-media-resolution', async (_event, videoPath) => probeMediaResolution(videoPath));
+ipcMain.handle('probe-media-format', async (_event, videoPath) => probeMediaFormat(videoPath));
 
 ipcMain.handle('probe-media-duration', async (event, videoPath) => {
   return probeMediaDuration(videoPath);
@@ -684,9 +688,13 @@ ipcMain.handle('player-start', async (event, session) => {
 
 ipcMain.handle('player-get-session', async () => playerSession);
 
+ipcMain.handle('player-thumbnail', async (_event, time) => thumbnailer?.request(Number(time)) ?? null);
+
 ipcMain.handle('player-open', async (event, filePath, options) => {
   try {
     await mpvController.open(getVideoHwnd(), filePath, options || {});
+    thumbnailer ??= new Thumbnailer();
+    thumbnailer.start(filePath);
     return { ok: true, state: mpvController.getState() };
   } catch (err) {
     console.error('[player-open]', err);

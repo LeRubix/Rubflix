@@ -102,6 +102,7 @@ declare global {
     subtitleId?: number | 'no';
     externalSubtitle?: string;
     subtitleStyle?: SubtitleStyleOptions;
+    volumeLevelling?: 'auto' | 'always' | 'off';
   }
 
   interface Window {
@@ -125,7 +126,7 @@ declare global {
       playInExternalPlayer: (playerPath: string, videoPath: string) => Promise<void>;
       probeMedia: (videoPath: string) => Promise<{ audioCodec: string | null; hasAudio: boolean | null }>;
       probeMediaDuration: (videoPath: string) => Promise<number | null>;
-      probeMediaResolution: (videoPath: string) => Promise<{ width: number; height: number } | null>;
+      probeMediaFormat: (videoPath: string) => Promise<import('./utils/mediaCache').MediaFormat | null>;
       probeTracks: (videoPath: string) => Promise<{ audio: ProbeTrack[]; subtitles: ProbeTrack[] }>;
       findSubtitleFiles: (videoPath: string) => Promise<ExternalSubtitleFile[]>;
       selectSubtitleFile: () => Promise<string | null>;
@@ -148,6 +149,8 @@ declare global {
       onPlayerSession: (callback: (session: PlayerSession) => void) => () => void;
       playerOpen: (filePath: string, options?: PlayerOpenOptions) => Promise<{ ok: boolean; error?: string; state?: PlayerState }>;
       playerCommand: (action: string, value?: unknown) => Promise<{ ok: boolean; error?: string }>;
+      /** Keyframe preview for the scrub bar: the exact one when ready, else the nearest made so far. */
+      playerThumbnail?: (time: number) => Promise<{ url: string; time: number; exact: boolean } | null>;
       playerToggleFullscreen: () => Promise<boolean>;
       playerSetFullscreen: (fullscreen: boolean) => Promise<boolean>;
       playerRequestNext: (targetPath?: string) => Promise<{ ok: boolean }>;

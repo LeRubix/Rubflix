@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { VideoPlayer } from './components/VideoPlayer';
 import { WindowControls } from './components/WindowControls';
-import { loadSettings } from './utils/settings';
+import { loadSettings, uiZoom } from './utils/settings';
 
 /**
  * Second React root in the main window, outside StrictMode (double-mounting
@@ -22,7 +22,14 @@ export default function PlayerApp() {
     api.playerGetSession().then((s) => { if (s) setSession(s); });
     api.windowState?.().then((s) => setIsFullscreen(s.fullscreen)).catch(() => {});
     const offSession = api.onPlayerSession(setSession);
-    const offExited = api.onPlayerExited(() => setSession(null));
+    const offExited = api.onPlayerExited(() => {
+      // The window is transparent: if the player (and its black cover) went
+      // first, the desktop would show until the library painted, which can take
+      // a while as the library reloads progress and history for this same event.
+      // So reveal the library under the cover, wait for it to paint, then leave.
+      document.documentElement.classList.remove('playing');
+      requestAnimationFrame(() => requestAnimationFrame(() => setSession(null)));
+    });
     const offFullscreen = api.onPlayerFullscreen(setIsFullscreen);
     return () => {
       offSession();
@@ -63,7 +70,7 @@ export default function PlayerApp() {
   }
   return (
     <div className="fixed inset-0 z-[2147483646]">
-      <div style={{ zoom: uiScale }}>
+      <div style={{ zoom: uiZoom(uiScale) }}>
         <VideoPlayer key={session.path} session={session} />
       </div>
     </div>

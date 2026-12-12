@@ -1,8 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue, startTransition } from 'react';
 import { Search, Shuffle, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { VideoCard, getVideoWatched, type LocalFile } from './NetflixUI';
-import { cardProgress } from '../utils/grouping';
+import { CollectionViewToggle, VideoCollection, useCollectionView, type LocalFile } from './NetflixUI';
 import type { Settings } from './SettingsModal';
 import { SearchFilterSidebar } from './SearchFilterSidebar';
 import { SortControl } from './SortControl';
@@ -70,6 +69,7 @@ export function SearchOverlay({
 }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortState<SearchSortField>>({ field: 'relevance', dir: 'desc' });
+  const [view, setView] = useCollectionView();
   const [filters, setFilters] = useState<CatalogFilters>(() => ({
     ...DEFAULT_CATALOG_FILTERS,
     mediaType: initialMediaType,
@@ -231,27 +231,21 @@ export function SearchOverlay({
                     </>
                   )}
                 </p>
-                <SortControl fields={SEARCH_SORT_FIELDS} value={sort} onChange={setSort} className="shrink-0" />
-                </div>
-                <div className="pt-32 pl-4 pr-6 pb-12 overflow-visible">
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-20 overflow-visible">
-                  {visibleVideos.map(({ video, key }) => (
-                    <div key={key} className="relative hover:z-[600] overflow-visible">
-                      <VideoCard
-                        video={video}
-                        onPlay={playCard}
-                        onInfo={infoCard}
-                        variant="grid"
-                        enableHoverExpansion
-                        progress={cardProgress(video, progresses)}
-                        watched={getVideoWatched(video, progresses, activeProfileId)}
-                        watchedIndicatorMode={watchedIndicatorMode}
-                        activeProfileId={activeProfileId}
-                      />
-                    </div>
-                  ))}
+                <div className="flex items-stretch gap-2 shrink-0">
+                  <SortControl fields={SEARCH_SORT_FIELDS} value={sort} onChange={setSort} />
+                  <CollectionViewToggle value={view} onChange={setView} />
                 </div>
                 </div>
+                <VideoCollection
+                  videos={visibleVideos.map((v) => v.video)}
+                  keyOf={(_, i) => visibleVideos[i].key}
+                  view={view}
+                  onPlay={playCard}
+                  onInfo={infoCard}
+                  progresses={progresses}
+                  activeProfileId={activeProfileId}
+                  watchedIndicatorMode={watchedIndicatorMode}
+                />
                 </>
               )}
             </div>
