@@ -5,6 +5,8 @@ const { MpvController } = require('./mpvController.cjs');
 const { probeMediaAudio, probeMediaDuration, probeMediaFormat, probeTracks, findSubtitleFiles } = require('./mediaUtils.cjs');
 const { LibraryWatcher } = require('./libraryWatcher.cjs');
 const { Thumbnailer } = require('./thumbnailer.cjs');
+const openSubtitles = require('./opensubtitles.cjs');
+const onlineSubtitles = require('./onlineSubtitles.cjs');
 const appIcon = require('./appIcon.cjs');
 const { discordRpc } = require('./discordRpc.cjs');
 const { searchOnline } = require('./onlineSearch.cjs');
@@ -687,6 +689,20 @@ ipcMain.handle('player-start', async (event, session) => {
 });
 
 ipcMain.handle('player-get-session', async () => playerSession);
+
+// Online subtitles (OpenSubtitles). Errors come back as { ok: false, error }.
+const subtitleCall = (fn) => async (_event, ...args) => {
+  try {
+    return { ok: true, ...(await fn(...args)) };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Something went wrong', status: err?.status ?? 0, limitReached: !!err?.limitReached };
+  }
+};
+ipcMain.handle('subtitles-online-status', async () => onlineSubtitles.status());
+ipcMain.handle('subtitles-online-search', subtitleCall((lookup, languages) => onlineSubtitles.search(lookup, languages)));
+ipcMain.handle('subtitles-online-download', subtitleCall((sub, videoPath) => onlineSubtitles.download(sub, videoPath)));
+ipcMain.handle('subtitles-online-login', subtitleCall((username, password) => openSubtitles.login(String(username), String(password)).then(({ token: _t, host: _h, ...rest }) => rest)));
+ipcMain.handle('subtitles-online-logout', subtitleCall(() => openSubtitles.logout()));
 
 ipcMain.handle('player-thumbnail', async (_event, time) => thumbnailer?.request(Number(time)) ?? null);
 

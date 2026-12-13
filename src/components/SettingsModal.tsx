@@ -683,6 +683,8 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                 </Row>
               </Group>
 
+              <OpenSubtitlesGroup />
+
               <Group title="Sound">
                 <Row
                   title="Volume levelling"
@@ -1059,6 +1061,140 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
 }
 
 // ---- Building blocks: every setting uses these, so they all look alike ----
+
+/** Optional OpenSubtitles sign-in for more online subtitle downloads. Applies immediately. */
+function OpenSubtitlesGroup() {
+  const api = window.electronAPI;
+  const [status, setStatus] = useState<OnlineSubtitlesStatus | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.onlineSubtitlesStatus?.().then(setStatus).catch(() => {});
+  }, [api]);
+
+  if (!status?.configured) return null;
+
+  const signIn = async () => {
+    if (!username.trim() || !password) return;
+    setBusy(true);
+    setError(null);
+    const result = await api.onlineSubtitlesLogin?.(username.trim(), password);
+    setBusy(false);
+    if (!result?.ok) {
+      setError(result && !result.ok ? result.error : 'Sign in failed');
+      return;
+    }
+    setStatus(result);
+    setFormOpen(false);
+    setPassword('');
+  };
+
+  const signOut = async () => {
+    setBusy(true);
+    const result = await api.onlineSubtitlesLogout?.();
+    setBusy(false);
+    if (result?.ok) setStatus(result);
+  };
+
+  return (
+    <Group title="Online subtitles">
+      {status.username && status.needsSignIn ? (
+        <Row
+          title={`Sign in again as ${status.username}`}
+          description="OpenSubtitles didn't accept the saved password, so you're on the 5-a-day limit until you sign in."
+        >
+          {!formOpen && (
+            <div className="flex gap-2">
+              <button type="button" disabled={busy} onClick={signOut} className={BTN_GHOST}>
+                Forget
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername(status.username ?? '');
+                  setFormOpen(true);
+                }}
+                className={BTN}
+              >
+                Sign in
+              </button>
+            </div>
+          )}
+        </Row>
+      ) : status.username ? (
+        <Row
+          title={`Signed in as ${status.username}`}
+          description={`OpenSubtitles${status.allowedDownloads ? `: ${status.allowedDownloads} downloads a day` : ''}.`}
+        >
+          <button type="button" disabled={busy} onClick={signOut} className={BTN_GHOST}>
+            Sign out
+          </button>
+        </Row>
+      ) : (
+        <Row
+          title="OpenSubtitles account"
+          description="Optional. Without one you get 5 downloads a day; a free account gives you 20."
+        >
+          {!formOpen && (
+            <button type="button" onClick={() => setFormOpen(true)} className={BTN}>
+              Sign in
+            </button>
+          )}
+        </Row>
+      )}
+      {formOpen && (!status.username || status.needsSignIn) && (
+        <form
+          className="px-4 pb-4 pt-1 space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void signIn();
+          }}
+        >
+          <div className="flex gap-2">
+            <input
+              type="text"
+              autoComplete="username"
+              placeholder="Username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className={`${INPUT} flex-1 min-w-0`}
+            />
+            <input
+              type="password"
+              autoComplete="current-password"
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={`${INPUT} flex-1 min-w-0`}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="submit" disabled={busy || !username.trim() || !password} className={BTN_PRIMARY}>
+              {busy ? 'Signing in…' : 'Sign in'}
+            </button>
+            <button type="button" onClick={() => { setFormOpen(false); setError(null); }} className={BTN_GHOST}>
+              Cancel
+            </button>
+            {error && <span className="text-xs text-red-400 ml-1">{error}</span>}
+            <a
+              href="https://www.opensubtitles.com/en/users/sign_up"
+              target="_blank"
+              rel="noreferrer"
+              className="ml-auto text-xs text-gray-400 hover:text-white underline"
+            >
+              Create a free account
+            </a>
+          </div>
+          <p className="text-xs text-gray-500">Your password is stored encrypted by Windows for your user account only, and is only ever sent to opensubtitles.com.</p>
+        </form>
+      )}
+    </Group>
+  );
+}
 
 const INPUT =
   'bg-black/40 border border-white/15 rounded px-3 py-1.5 text-sm text-white outline-none focus:border-white/60 transition';

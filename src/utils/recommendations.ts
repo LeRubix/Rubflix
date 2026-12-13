@@ -6,6 +6,7 @@ import { getItemGenres } from './grouping';
 import { isTmdbDisabled } from './mediaOverrides';
 import { isSeriesWatched, isStartedNotFinished, isWatched } from './watched';
 import { getLibraryDisplayTitle } from './displayTitle';
+import { useMemo, useSyncExternalStore } from 'react';
 
 /**
  * Content-based recommendations, computed locally from data the app already
@@ -59,14 +60,22 @@ export interface Features {
   kind: 'movie' | 'series' | 'anime';
 }
 
+/** Display names for feature keys (keys are lowercased), for explanations. */
+const featureLabels = new Map<string, string>();
+
 function featureVector({ genres, meta, year, kind }: Features): Vector {
   const v: Vector = new Map();
   const add = (key: string, w: number) => v.set(key, Math.max(v.get(key) ?? 0, w));
+  const named = (prefix: string, name: string) => {
+    const key = `${prefix}:${name.toLowerCase()}`;
+    if (!featureLabels.has(key)) featureLabels.set(key, name);
+    return key;
+  };
 
-  for (const g of genres) add(`g:${g.toLowerCase()}`, 1);
-  if (meta?.director) add(`p:${meta.director.toLowerCase()}`, 2);
-  for (const c of meta?.creators ?? []) add(`p:${c.toLowerCase()}`, 2);
-  (meta?.cast ?? []).slice(0, CAST_WEIGHTS.length).forEach((name, i) => add(`p:${name.toLowerCase()}`, CAST_WEIGHTS[i]));
+  for (const g of genres) add(named('g', g), 1);
+  if (meta?.director) add(named('p', meta.director), 2);
+  for (const c of meta?.creators ?? []) add(named('p', c), 2);
+  (meta?.cast ?? []).slice(0, CAST_WEIGHTS.length).forEach((name, i) => add(named('p', name), CAST_WEIGHTS[i]));
 
   const y = Number.parseInt(year || meta?.year || '', 10);
   if (y > 1900) add(`y:${Math.floor(y / 10) * 10}`, 0.6);
@@ -220,6 +229,7 @@ export function buildRecommendations(
   progresses: Record<string, number>,
   profileId: string | null,
 ): Recommendations {
+  publishContext(null);
   if (!profileId || history.length === 0) return NO_RECOMMENDATIONS;
   const catalog = [...movies, ...series];
   if (catalog.length < MIN_ROW_SIZE) return NO_RECOMMENDATIONS;
@@ -277,11 +287,11 @@ export function buildRecommendations(
   }
 
   const rows: RecommendationRow[] = [];
-  const allRanked = candidates
+  const scored = candidates
     .map((item) => ({ item, score: cosine(profile, vecs.get(item)!, profileNorm) + quality.get(item)! }))
-    .filter((r) => r.score > MIN_MAIN_SCORE)
-    .sort((a, b) => b.score - a.score)
-    .map((r) => r.item);
+    .sort((a, b) => b.score - a.score);
+  publishContext({ profile, profileNorm, vecs, seedVecs, quality, scored, profileId });
+  const allRanked = scored.filter((r) => r.score > MIN_MAIN_SCORE).map((r) => r.item);
   const ranked = allRanked.slice(0, MAIN_ROW_SIZE);
   // Per-kind rows for the Movies and TV tabs, from the same taste profile.
   const byKind = (isSeries: boolean) => {
@@ -314,4 +324,135 @@ export function buildRecommendations(
   }
 
   return { rows, movies: byKind(false), series: byKind(true) };
+}
+
+// ---------------------------------------------------------------------------
+// Scores and explanations for the rest of the app (sorting, "why recommended").
+
+interface Context {
+  profile: Vector;
+  profileNorm: number;
+  vecs: Map<LocalFile, Vector>;
+  seedVecs: Map<Seed, Vector>;
+  quality: Map<LocalFile, number>;
+  scored: { item: LocalFile; score: number }[];
+  profileId: string;
+}
+
+let context: Context | null = null;
+let scoreByPath = new Map<string, { score: number; item: LocalFile }>();
+// Films and shows are scored separately so each kind's top pick reads 99%.
+let bestScore = { movie: 0, series: 0 };
+let version = 0;
+const listeners = new Set<() => void>();
+
+function publishContext(next: Context | null) {
+  if (!next && !context) return;
+  context = next;
+  scoreByPath = new Map((next?.scored ?? []).map(({ item, score }) => [item.path, { score, item }]));
+  const scored = next?.scored ?? [];
+  bestScore = {
+    movie: scored.find((s) => !s.item.isFolder)?.score ?? 0,
+    series: scored.find((s) => s.item.isFolder)?.score ?? 0,
+  };
+  version++;
+  // Recommendations are built during render; notify afterwards.
+  queueMicrotask(() => listeners.forEach((fn) => fn()));
+}
+
+const subscribe = (fn: () => void) => {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+};
+
+/** Changes whenever recommendations are rebuilt; use in memo deps that sort by score. */
+export function useRecommendationVersion(): number {
+  return useSyncExternalStore(subscribe, () => version);
+}
+
+/** Taste-match score of an unwatched title, or null (watched, in progress, no data). */
+export function getRecommendationScore(path: string): number | null {
+  return scoreByPath.get(path)?.score ?? null;
+}
+
+/** 1-99, relative to the best match of the same kind (film or show). Null if it isn't a real match. */
+export function matchPercent(path: string): number | null {
+  const entry = scoreByPath.get(path);
+  if (!entry) return null;
+  const best = entry.item.isFolder ? bestScore.series : bestScore.movie;
+  if (best <= 0 || entry.score <= MIN_MAIN_SCORE) return null;
+  return Math.max(1, Math.min(99, Math.round((entry.score / best) * 99)));
+}
+
+export interface RecommendationExplanation {
+  percent: number;
+  /** Rank among unwatched titles of the same kind, 1 = top pick. */
+  rank: number;
+  of: number;
+  isSeries: boolean;
+  /** Watched titles it's most like. */
+  becauseYouWatched: string[];
+  /** Directors, creators and actors shared with what you watch. */
+  people: string[];
+  genres: string[];
+  decade: string | null;
+  /** TMDB / AniList score, when it nudged this up. */
+  rating: number | null;
+}
+
+/** Why a title is recommended, from the last build. Computed on demand. */
+export function explainRecommendation(video: LocalFile): RecommendationExplanation | null {
+  const ctx = context;
+  const entry = scoreByPath.get(video.path);
+  const percent = matchPercent(video.path);
+  if (!ctx || !entry || percent == null) return null;
+  const vec = ctx.vecs.get(entry.item);
+  if (!vec) return null;
+
+  // Each shared feature's share of the match (profile weight x item weight).
+  const contributions: { key: string; value: number }[] = [];
+  for (const [key, w] of vec) {
+    const p = ctx.profile.get(key);
+    if (p) contributions.push({ key, value: p * w });
+  }
+  const total = contributions.reduce((sum, c) => sum + c.value, 0) || 1;
+  const top = (prefix: string, limit: number, minShare: number) =>
+    contributions
+      .filter((c) => c.key.startsWith(prefix) && c.value / total >= minShare)
+      .sort((a, b) => b.value - a.value)
+      .slice(0, limit)
+      .map((c) => featureLabels.get(c.key) ?? c.key.slice(2));
+
+  const vecNorm = norm(vec);
+  const becauseYouWatched = [...ctx.seedVecs]
+    .filter(([seed]) => seed.completed || seed.maxPercent >= 0.5)
+    .map(([seed, sv]) => ({ title: seed.title, sim: cosine(vec, sv, vecNorm) }))
+    .filter((s) => s.sim > MIN_SEED_SIMILARITY)
+    .sort((a, b) => b.sim - a.sim)
+    .slice(0, 3)
+    .map((s) => s.title);
+
+  const decadeKey = [...vec.keys()].find((k) => k.startsWith('y:'));
+  const decadeShare = decadeKey ? ((ctx.profile.get(decadeKey) ?? 0) * vec.get(decadeKey)!) / total : 0;
+  const rating = (ctx.quality.get(entry.item) ?? 0) > 0 ? getCachedForVideo(entry.item)?.rating ?? null : null;
+
+  const sameKind = ctx.scored.filter((s) => Boolean(s.item.isFolder) === Boolean(entry.item.isFolder)).map((s) => s.item);
+  return {
+    percent,
+    rank: sameKind.indexOf(entry.item) + 1,
+    of: sameKind.length,
+    isSeries: Boolean(entry.item.isFolder),
+    becauseYouWatched: [...new Set(becauseYouWatched)],
+    people: top('p:', 3, 0.04),
+    genres: top('g:', 3, 0.04),
+    decade: decadeKey && decadeShare >= 0.08 ? `${decadeKey.slice(2)}s` : null,
+    rating,
+  };
+}
+
+/** Re-renders when recommendations change; null when the title isn't a recommendation. */
+export function useRecommendationExplanation(video: LocalFile | null): RecommendationExplanation | null {
+  const v = useRecommendationVersion();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => (video ? explainRecommendation(video) : null), [video, v]);
 }

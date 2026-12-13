@@ -1,7 +1,7 @@
 import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, memo } from 'react';
 import { useMediaFormat, resolutionBadge, describeResolution, hdrBadge, audioBadge, type FormatBadge } from '../utils/mediaCache';
 import { createPortal } from 'react-dom';
-import { Play, ChevronLeft, ChevronRight, X, Edit2, Save, Shuffle, FolderOpen, Eye, EyeOff, MoreVertical, BookmarkPlus, LayoutGrid, List, MonitorPlay, Volume2 } from 'lucide-react';
+import { Play, ChevronLeft, ChevronRight, X, Edit2, Save, Shuffle, FolderOpen, Eye, EyeOff, MoreVertical, BookmarkPlus, LayoutGrid, List, MonitorPlay, Volume2, Clapperboard, Users, Tags, CalendarDays, Star, ChevronDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   formatTmdbGenres,
@@ -43,10 +43,11 @@ import { UserListGridModal } from './UserListGridModal';
 import { listKindForVideo } from '../utils/userLists';
 import { ThemedSelect, GRID_FILTER_OPTIONS } from './ThemedSelect';
 import { SortControl } from './SortControl';
+import { useRecommendationExplanation, useRecommendationVersion, type RecommendationExplanation } from '../utils/recommendations';
 import { ConfirmDialog } from './ConfirmDialog';
 import { sortVideos, getItemSize, formatFileSize, type SortField, type SortState } from '../utils/sorting';
 
-const GRID_SORT_FIELDS: SortField[] = ['title', 'year', 'added', 'length', 'size'];
+const GRID_SORT_FIELDS: SortField[] = ['title', 'recommended', 'year', 'added', 'length', 'size'];
 
 import { recordWatchHistoryFromMark } from '../utils/watchHistory';
 
@@ -172,6 +173,131 @@ function MetaList({ items }: { items: React.ReactNode[] }) {
   );
 }
 
+/** Joins names as "A", "A and B", "A, B and C". */
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+function ReasonLine({ icon: Icon, children }: { icon: typeof Star; children: React.ReactNode }) {
+  return (
+    <li className="flex items-start gap-2.5">
+      <Icon className="w-4 h-4 mt-0.5 shrink-0 text-gray-500" />
+      <span className="text-gray-300 leading-snug">{children}</span>
+    </li>
+  );
+}
+
+function MatchBreakdown({ why }: { why: RecommendationExplanation }) {
+  const lines: React.ReactNode[] = [];
+  if (why.becauseYouWatched.length) {
+    lines.push(
+      <ReasonLine key="watched" icon={Clapperboard}>
+        Similar to <span className="text-white">{joinNames(why.becauseYouWatched)}</span>
+      </ReasonLine>,
+    );
+  }
+  if (why.people.length) {
+    lines.push(
+      <ReasonLine key="people" icon={Users}>
+        With <span className="text-white">{joinNames(why.people)}</span>, from titles you've watched
+      </ReasonLine>,
+    );
+  }
+  if (why.genres.length) {
+    lines.push(
+      <ReasonLine key="genres" icon={Tags}>
+        <span className="text-white">{joinNames(why.genres)}</span>, {why.genres.length === 1 ? 'a genre' : 'genres'} you watch a lot
+      </ReasonLine>,
+    );
+  }
+  if (why.decade) {
+    lines.push(
+      <ReasonLine key="decade" icon={CalendarDays}>
+        From the <span className="text-white">{why.decade}</span>, a decade you often watch
+      </ReasonLine>,
+    );
+  }
+  if (why.rating) {
+    lines.push(
+      <ReasonLine key="rating" icon={Star}>
+        Well reviewed: <span className="text-white">{why.rating.toFixed(1)}</span>/10
+      </ReasonLine>,
+    );
+  }
+  return (
+    <div className="w-80 rounded-lg border border-white/10 bg-[#1f1f1f] shadow-2xl shadow-black/70 p-4 text-sm font-normal">
+      <div className="flex items-baseline justify-between gap-3 mb-3">
+        <p className="font-semibold text-white">Why it's recommended</p>
+        <p className="text-xs text-gray-500 tabular-nums shrink-0">
+          #{why.rank} of {why.of} unwatched {why.isSeries ? 'shows' : 'films'}
+        </p>
+      </div>
+      {lines.length > 0 ? (
+        <ul className="space-y-2">{lines}</ul>
+      ) : (
+        <p className="text-gray-400">A loose match with what you've watched overall.</p>
+      )}
+      <p className="mt-3 pt-3 border-t border-white/10 text-xs text-gray-500 leading-snug">
+        Based on your watch history. The match is compared with your top {why.isSeries ? 'show' : 'film'} pick, which is 99%.
+      </p>
+    </div>
+  );
+}
+
+/** "87% match": opens a short breakdown of why the title is recommended. */
+function MatchBadge({ why }: { why: RecommendationExplanation }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [open]);
+
+  return (
+    <span ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title="Why it's recommended"
+        className="flex items-center gap-1 text-green-400 hover:text-green-300 font-semibold transition"
+      >
+        {why.percent}% match
+        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.14 }}
+            className="absolute left-0 top-full mt-2 z-30"
+          >
+            <MatchBreakdown why={why} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </span>
+  );
+}
+
 /** The Dolby double-D mark. */
 function DolbyMark({ className = '' }: { className?: string }) {
   return (
@@ -293,6 +419,7 @@ export function GridViewModal({
 }) {
   const [sort, setSort] = useState<SortState>({ field: 'title', dir: 'asc' });
   const [filter, setFilter] = useState<GridFilter>('all');
+  const recVersion = useRecommendationVersion();
 
   const sortedVideos = useMemo(() => {
     let list = [...videos];
@@ -304,7 +431,7 @@ export function GridViewModal({
     }
 
     return sortable ? sortVideos(list, sort.field, sort.dir) : list;
-  }, [videos, sort, sortable, filter, activeProfileId, mediaType, progresses]);
+  }, [videos, sort, sortable, filter, activeProfileId, mediaType, progresses, recVersion]);
 
   const [view, setView] = useCollectionView();
 
@@ -455,6 +582,7 @@ export function DetailModal({
 }) {
   const useLocalOnly = isTmdbDisabled(video);
   const tmdb = useTMDBDetails(video);
+  const recommendation = useRecommendationExplanation(video);
   const [isEditing, setIsEditing] = useState(false);
   const currentOverride = getMediaOverride(video.path);
   const [editForm, setEditForm] = useState({
@@ -861,6 +989,7 @@ export function DetailModal({
               <div className="flex items-center gap-3 text-sm text-gray-400 font-semibold mb-6 flex-wrap">
                 <MetaList
                   items={[
+                    recommendation && <MatchBadge why={recommendation} />,
                     (video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
                       <span>{video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined)}</span>
                     ),

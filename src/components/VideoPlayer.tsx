@@ -292,6 +292,12 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
     setOpenPanel(null);
   }, [api, cmd, session.profileId, session.path]);
 
+  /** A subtitle downloaded from OpenSubtitles: add it, select it, remember it. */
+  const addOnlineSubtitle = useCallback(async (file: string) => {
+    await cmd('add-subtitle', { path: file, select: true });
+    saveSubtitlePref(session.profileId, session.path, { type: 'external', file });
+  }, [cmd, session.profileId, session.path]);
+
   const toggleFullscreen = useCallback(() => { api.playerToggleFullscreen(); }, [api]);
 
   const exitPlayer = useCallback(() => {
@@ -459,6 +465,8 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
           onSelectAudio={selectAudio}
           onSelectSubtitle={selectSubtitle}
           onImportSubtitle={importSubtitle}
+          onlineLookup={session.subtitleLookup}
+          onOnlineSubtitle={addOnlineSubtitle}
           subtitleStyle={subtitleStyle}
           onSubtitleStyleChange={updateSubtitleStyle}
           onFullscreen={toggleFullscreen}

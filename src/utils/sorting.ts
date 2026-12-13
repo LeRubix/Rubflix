@@ -1,6 +1,7 @@
 import type { LocalFile } from '../components/NetflixUI';
+import { getRecommendationScore } from './recommendations';
 
-export type SortField = 'title' | 'year' | 'added' | 'length' | 'size';
+export type SortField = 'recommended' | 'title' | 'year' | 'added' | 'length' | 'size';
 /** Search adds "Best match", which keeps the relevance order. */
 export type SearchSortField = 'relevance' | SortField;
 export type SortDir = 'asc' | 'desc';
@@ -12,6 +13,7 @@ export interface SortState<F extends string = SortField> {
 
 export const SORT_FIELD_LABELS: Record<SearchSortField, string> = {
   relevance: 'Best match',
+  recommended: 'Recommended',
   title: 'Title',
   year: 'Release year',
   added: 'Date added',
@@ -22,6 +24,7 @@ export const SORT_FIELD_LABELS: Record<SearchSortField, string> = {
 /** Direction a field starts in when picked: A–Z, newest, longest, largest. */
 export const DEFAULT_SORT_DIR: Record<SearchSortField, SortDir> = {
   relevance: 'desc',
+  recommended: 'desc',
   title: 'asc',
   year: 'desc',
   added: 'desc',
@@ -37,6 +40,7 @@ export function sortDirLabel(field: SearchSortField, dir: SortDir): string {
     case 'added': return dir === 'desc' ? 'Newest first' : 'Oldest first';
     case 'length': return dir === 'desc' ? 'Longest first' : 'Shortest first';
     case 'size': return dir === 'desc' ? 'Largest first' : 'Smallest first';
+    case 'recommended': return dir === 'desc' ? 'Best first' : 'Least first';
     default: return '';
   }
 }
@@ -72,7 +76,11 @@ export function formatFileSize(bytes: number): string {
   return `${Math.round(bytes / 1024 ** 2)} MB`;
 }
 
+/** Unscored titles (watched, in progress, no metadata) sort after every scored one. */
+const UNSCORED = -1e9;
+
 const KEY: Record<SortField, (v: LocalFile) => number | string> = {
+  recommended: (v) => getRecommendationScore(v.path) ?? UNSCORED,
   title: sortTitle,
   year: sortYear,
   added: (v) => v.dateModified ?? 0,
@@ -88,6 +96,8 @@ export function sortVideos(videos: LocalFile[], field: SearchSortField, dir: Sor
   return videos
     .map((v) => ({ v, k: key(v), t: sortTitle(v) }))
     .sort((a, b) => {
+      // Unscored titles stay at the end whichever way round, A–Z.
+      if (field === 'recommended' && (a.k === UNSCORED) !== (b.k === UNSCORED)) return a.k === UNSCORED ? 1 : -1;
       const c = typeof a.k === 'string' ? a.k.localeCompare(b.k as string) : (a.k as number) - (b.k as number);
       return c !== 0 ? c * sign : a.t.localeCompare(b.t);
     })

@@ -49,7 +49,57 @@ declare global {
     imdbUrl?: string;
     /** Names the player window so it is recognisable in screen-share pickers. */
     appName?: string;
+    /** For searching subtitles online. */
+    subtitleLookup?: OnlineSubtitleLookup;
   }
+
+  /** What to search OpenSubtitles for: ids when known, else the title. */
+  interface OnlineSubtitleLookup {
+    videoPath: string;
+    query: string;
+    year?: string;
+    tmdbId?: number;
+    imdbId?: string;
+    parentTmdbId?: number;
+    parentImdbId?: string;
+    season?: number;
+    episode?: number;
+  }
+
+  type OnlineSubtitleSource = 'opensubtitles' | 'subdl';
+
+  interface OnlineSubtitle {
+    id: string;
+    source: OnlineSubtitleSource;
+    /** OpenSubtitles file id, or the SubDL file URL. */
+    fileId: number | string;
+    fileName: string;
+    release: string;
+    language: string;
+    /** Null when the source doesn't report it (SubDL). */
+    downloads: number | null;
+    hearingImpaired: boolean;
+    machineTranslated: boolean;
+    aiTranslated: boolean;
+    trusted: boolean;
+    /** Made for this exact file (moviehash match). */
+    hashMatch: boolean;
+    fps: number | null;
+    uploaded: string | null;
+  }
+
+  interface OnlineSubtitlesStatus {
+    configured: boolean;
+    username: string | null;
+    allowedDownloads: number | null;
+    level: string | null;
+    /** The saved sign-in stopped working (e.g. the password was changed). */
+    needsSignIn?: boolean;
+  }
+
+  type OnlineSubtitlesResult<T> =
+    | ({ ok: true } & T)
+    | { ok: false; error: string; status: number; limitReached?: boolean };
 
   interface PlayerExitPayload {
     path: string;
@@ -137,6 +187,27 @@ declare global {
         defaultPath?: string;
         filters?: { name: string; extensions: string[] }[];
       }) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
+      onlineSubtitlesStatus?: () => Promise<OnlineSubtitlesStatus>;
+      onlineSubtitlesSearch?: (
+        lookup: OnlineSubtitleLookup,
+        languages: string[],
+      ) => Promise<
+        OnlineSubtitlesResult<{
+          results: OnlineSubtitle[];
+          signedIn: boolean;
+          source: OnlineSubtitleSource;
+          /** Why SubDL was used instead of OpenSubtitles. */
+          fallbackReason?: 'empty' | 'error' | 'limit' | null;
+        }>
+      >;
+      onlineSubtitlesDownload?: (
+        sub: OnlineSubtitle,
+        videoPath: string,
+      ) => Promise<
+        OnlineSubtitlesResult<{ path: string; remaining: number | null; resetTime: string | null; source: OnlineSubtitleSource }>
+      >;
+      onlineSubtitlesLogin?: (username: string, password: string) => Promise<OnlineSubtitlesResult<OnlineSubtitlesStatus>>;
+      onlineSubtitlesLogout?: () => Promise<OnlineSubtitlesResult<OnlineSubtitlesStatus>>;
       setDiscordRpcEnabled: (enabled: boolean) => Promise<{ ok: boolean }>;
       setDiscordRpcClientId: (clientId: string) => Promise<{ ok: boolean }>;
       setDiscordRpcActivityStyle?: (style: 'media' | 'watching' | 'playing') => Promise<{ ok: boolean }>;

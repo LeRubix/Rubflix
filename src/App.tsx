@@ -18,7 +18,7 @@ import {
   saveMediaOverride,
   type MediaOverride,
 } from './utils/mediaOverrides';
-import { resolveFileMeta } from './utils/metadata';
+import { parseEpisodeFilename, resolveFileMeta } from './utils/metadata';
 import { getPlayerDisplayTitle } from './utils/displayTitle';
 import { getAdjacentEpisodes } from './utils/episodeNavigation';
 import { resolveEpisodeNumbers, parseEpisodeFromText } from './utils/episodeParsing';
@@ -553,9 +553,34 @@ export default function App() {
         ? `https://www.imdb.com/find/?s=tt&q=${encodeURIComponent(`${getPlayerDisplayTitle(video)} ${year ?? ''}`.trim())}`
         : undefined;
 
+    // Online subtitle search: TMDB / IMDb ids when known, else the title.
+    const fileName = video.path.split(/[\\/]/).pop() ?? '';
+    // A film in its own folder also has a "series root", so go by the file name.
+    const parsedEpisode = isEpisode ? parseEpisodeFilename(fileName) : null;
+    const searchAsEpisode = parsedEpisode?.season != null && parsedEpisode.episode != null;
+    const seriesMeta = searchAsEpisode && seriesParent ? getCachedForVideo(seriesParent) : null;
+    const filmYear = video.meta?.year || ownMeta?.year || undefined;
+    const subtitleLookup: OnlineSubtitleLookup = searchAsEpisode
+      ? {
+          videoPath: video.path,
+          query: (seriesParent ? getPlayerDisplayTitle(seriesParent) : seriesRoot) || getPlayerDisplayTitle(video),
+          parentTmdbId: seriesMeta?.provider !== 'anilist' ? seriesMeta?.tvId : undefined,
+          parentImdbId: seriesMeta?.imdbId,
+          season: parsedEpisode?.season,
+          episode: parsedEpisode?.episode,
+        }
+      : {
+          videoPath: video.path,
+          query: video.meta?.title || getPlayerDisplayTitle(video),
+          year: filmYear ? String(filmYear) : undefined,
+          tmdbId: ownMeta?.provider !== 'anilist' ? ownMeta?.movieId : undefined,
+          imdbId: ownMeta?.imdbId,
+        };
+
     return {
       path: video.path,
       title: getPlayerDisplayTitle(video),
+      subtitleLookup,
       subtitle: episodeLabel(video),
       thumbnail: onlineThumbnail,
       profileId: activeProfile,
@@ -836,7 +861,29 @@ export default function App() {
   }, [activeProfile]);
 
   // Dynamic Hero Banner
+  // Random order: a shuffled pass through the catalog, so nothing repeats until
+  // everything has had a turn, and each launch starts somewhere different.
   const [featuredIndex, setFeaturedIndex] = useState(0);
+  const heroOrder = useRef<number[]>([]);
+  const nextHeroIndex = useCallback((count: number, current: number | null) => {
+    if (count <= 1) return 0;
+    if (heroOrder.current.length === 0 || heroOrder.current.some((i) => i >= count)) {
+      const order = Array.from({ length: count }, (_, i) => i);
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      // Don't show the same title twice in a row across passes.
+      if (order[order.length - 1] === current) [order[0], order[order.length - 1]] = [order[order.length - 1], order[0]];
+      heroOrder.current = order;
+    }
+    return heroOrder.current.pop()!;
+  }, []);
+  const heroCount = heroCatalog.length;
+  useEffect(() => {
+    heroOrder.current = [];
+    setFeaturedIndex(nextHeroIndex(heroCount, null));
+  }, [heroCount, nextHeroIndex]);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [delayOver, setDelayOver] = useState(false);
   const [isHeroMuted, setIsHeroMuted] = useState(true);
@@ -913,7 +960,7 @@ export default function App() {
       
       // Wait 5s on image, then cycle
       setTimeout(() => {
-        setFeaturedIndex((prev) => (prev + 1) % heroCatalog.length);
+        setFeaturedIndex((prev) => nextHeroIndex(heroCatalog.length, prev));
       }, 5000);
     }
   };

@@ -364,6 +364,8 @@ interface PlayerControlsProps {
   onSelectAudio: (id: number) => void;
   onSelectSubtitle: (id: number | null) => void;
   onImportSubtitle: () => void;
+  onlineLookup?: OnlineSubtitleLookup;
+  onOnlineSubtitle?: (path: string) => void;
   subtitleStyle: SubtitleStyle;
   onSubtitleStyleChange: (style: SubtitleStyle) => void;
   onFullscreen: () => void;
@@ -378,7 +380,7 @@ export function PlayerControls(props: PlayerControlsProps) {
     title, subtitle, state, volume, muted, visible, isFullscreen, openPanel,
     audioTracks, subtitleTracks, selectedAudioId, selectedSubtitleId, hasPrev, hasNext,
     onPanelChange, onBack, onTogglePause, onSeek, onSkip, onVolumeChange, onMute,
-    onSpeedChange, onSelectAudio, onSelectSubtitle, onImportSubtitle,
+    onSpeedChange, onSelectAudio, onSelectSubtitle, onImportSubtitle, onlineLookup, onOnlineSubtitle,
     subtitleStyle, onSubtitleStyleChange, onFullscreen, onPrev, onNext,
     onScrubbingChange,
     onWindowDragChange,
@@ -514,6 +516,8 @@ export function PlayerControls(props: PlayerControlsProps) {
                   onSelectAudio={onSelectAudio}
                   onSelectSubtitle={onSelectSubtitle}
                   onImportSubtitle={onImportSubtitle}
+                  onlineLookup={onlineLookup}
+                  onOnlineSubtitle={onOnlineSubtitle}
                   onSubtitleStyleChange={onSubtitleStyleChange}
                   onClose={closePanel}
                 />

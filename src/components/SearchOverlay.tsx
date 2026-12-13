@@ -5,9 +5,10 @@ import { CollectionViewToggle, VideoCollection, useCollectionView, type LocalFil
 import type { Settings } from './SettingsModal';
 import { SearchFilterSidebar } from './SearchFilterSidebar';
 import { SortControl } from './SortControl';
+import { useRecommendationVersion } from '../utils/recommendations';
 import { sortVideos, type SearchSortField, type SortState } from '../utils/sorting';
 
-const SEARCH_SORT_FIELDS: SearchSortField[] = ['relevance', 'title', 'year', 'added', 'length', 'size'];
+const SEARCH_SORT_FIELDS: SearchSortField[] = ['relevance', 'recommended', 'title', 'year', 'added', 'length', 'size'];
 import {
   applyCatalogFilters,
   collectGenres,
@@ -100,6 +101,7 @@ export function SearchOverlay({
   const deferredQuery = useDeferredValue(query);
   const deferredFilters = useDeferredValue(filters);
   const deferredSort = useDeferredValue(sort);
+  const recVersion = useRecommendationVersion();
 
   /** Same list rendered in the grid (search text + sidebar filters). */
   const displayedVideos = useMemo(() => {
@@ -112,7 +114,7 @@ export function SearchOverlay({
       .map((f, i) => ({ f, i, r: relevanceRank(f, q) }))
       .sort((a, b) => a.r - b.r || a.i - b.i)
       .map((x) => x.f);
-  }, [files, searchTexts, deferredQuery, deferredFilters, progresses, activeProfileId, deferredSort]);
+  }, [files, searchTexts, deferredQuery, deferredFilters, progresses, activeProfileId, deferredSort, recVersion]);
 
   // Mount the first rows with the opening animation; the rest render right after
   // as interruptible work so the fade-in doesn't stutter.

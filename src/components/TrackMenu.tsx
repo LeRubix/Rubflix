@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, ChevronDown, FilePlus2, X } from 'lucide-react';
+import { Check, ChevronDown, FilePlus2, Globe, X } from 'lucide-react';
+import { OnlineSubtitlesView } from './OnlineSubtitles';
 import { audioTrackLabel, subtitleTrackLabel, type SubtitleStyle } from '../utils/subtitles';
 
 function PanelHeader({ title, onClose }: { title: string; onClose: () => void }) {
@@ -75,6 +76,9 @@ interface AudioSubtitlePanelProps {
   onSelectAudio: (id: number) => void;
   onSelectSubtitle: (id: number | null) => void;
   onImportSubtitle: () => void;
+  /** When set, offers searching OpenSubtitles for this video. */
+  onlineLookup?: OnlineSubtitleLookup;
+  onOnlineSubtitle?: (path: string) => void;
   onSubtitleStyleChange: (style: SubtitleStyle) => void;
   onClose: () => void;
 }
@@ -88,10 +92,35 @@ export function AudioSubtitlePanel({
   onSelectAudio,
   onSelectSubtitle,
   onImportSubtitle,
+  onlineLookup,
+  onOnlineSubtitle,
   onSubtitleStyleChange,
   onClose,
 }: AudioSubtitlePanelProps) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [onlineOpen, setOnlineOpen] = useState(false);
+  // Only offer online search when this build has an OpenSubtitles key.
+  const [onlineAvailable, setOnlineAvailable] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    window.electronAPI.onlineSubtitlesStatus?.().then((s) => {
+      if (!cancelled) setOnlineAvailable(s.configured);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (onlineOpen && onlineLookup && onOnlineSubtitle) {
+    return (
+      <OnlineSubtitlesView
+        lookup={onlineLookup}
+        onBack={() => setOnlineOpen(false)}
+        onClose={onClose}
+        onDownloaded={onOnlineSubtitle}
+      />
+    );
+  }
   const patchStyle = (patch: Partial<SubtitleStyle>) => onSubtitleStyleChange({ ...subtitleStyle, ...patch });
 
   return (
@@ -200,14 +229,23 @@ export function AudioSubtitlePanel({
           </AnimatePresence>
         </div>
 
-        <div className="px-2 pt-1 pb-3 shrink-0 border-t border-white/10">
+        <div className="px-2 pt-1 pb-3 shrink-0 border-t border-white/10 flex gap-1">
           <button
             onClick={onImportSubtitle}
-            className="w-full flex items-center gap-3 px-4 py-2.5 text-left rounded text-white/60 hover:text-white hover:bg-white/5 transition-colors"
+            className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5 text-left rounded text-white/60 hover:text-white hover:bg-white/5 transition-colors"
           >
-            <FilePlus2 className="w-5 h-5" />
-            <span className="text-sm font-semibold">Add subtitle file…</span>
+            <FilePlus2 className="w-5 h-5 shrink-0" />
+            <span className="text-sm font-semibold truncate">Add file…</span>
           </button>
+          {onlineAvailable && onlineLookup && onOnlineSubtitle && (
+            <button
+              onClick={() => setOnlineOpen(true)}
+              className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5 text-left rounded text-white/60 hover:text-white hover:bg-white/5 transition-colors"
+            >
+              <Globe className="w-5 h-5 shrink-0" />
+              <span className="text-sm font-semibold truncate">Search online…</span>
+            </button>
+          )}
         </div>
       </div>
       </div>
