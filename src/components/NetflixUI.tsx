@@ -120,18 +120,13 @@ function LetterboxdIcon() {
       <defs>
         <clipPath id={`${id}-o`}><circle cx="70" cy="70" r="70" /></clipPath>
         <clipPath id={`${id}-b`}><circle cx="310" cy="70" r="70" /></clipPath>
-        <mask id={`${id}-m`} maskUnits="userSpaceOnUse" x="0" y="0" width="380" height="140">
-          <rect width="380" height="140" fill="white" />
-          {/* The lens where neighbours overlap is cut away. */}
-          <circle cx="190" cy="70" r="70" fill="black" clipPath={`url(#${id}-o)`} />
-          <circle cx="190" cy="70" r="70" fill="black" clipPath={`url(#${id}-b)`} />
-        </mask>
       </defs>
-      <g mask={`url(#${id}-m)`}>
-        <circle cx="70" cy="70" r="70" fill="#FF8000" />
-        <circle cx="190" cy="70" r="70" fill="#00E054" />
-        <circle cx="310" cy="70" r="70" fill="#40BCF4" />
-      </g>
+      <circle cx="70" cy="70" r="70" fill="#FF8000" />
+      <circle cx="190" cy="70" r="70" fill="#00E054" />
+      <circle cx="310" cy="70" r="70" fill="#40BCF4" />
+      {/* Where neighbours overlap, the lens is white. */}
+      <circle cx="190" cy="70" r="70" fill="#FFFFFF" clipPath={`url(#${id}-o)`} />
+      <circle cx="190" cy="70" r="70" fill="#FFFFFF" clipPath={`url(#${id}-b)`} />
     </svg>
   );
 }

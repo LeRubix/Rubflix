@@ -10,6 +10,7 @@ const onlineSubtitles = require('./onlineSubtitles.cjs');
 const introDetect = require('./introDetect.cjs');
 const { enableNativeFrame, startNativeDrag, setNativeMaximized, isNativeMaximized } = require('./windowFrame.cjs');
 const appIcon = require('./appIcon.cjs');
+const appUpdater = require('./appUpdater.cjs');
 const { discordRpc } = require('./discordRpc.cjs');
 const { searchOnline } = require('./onlineSearch.cjs');
 
@@ -373,6 +374,24 @@ function ensureAvatarsDir() {
 }
 
 ipcMain.handle('get-app-version', () => app.getVersion());
+ipcMain.handle('app-update-download', async (event, version) => {
+  try {
+    await appUpdater.downloadUpdate(version, (p) => {
+      if (!event.sender.isDestroyed()) event.sender.send('app-update-progress', p);
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+});
+ipcMain.handle('app-update-install', () => {
+  try {
+    appUpdater.installUpdate();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+});
 
 ipcMain.handle('pick-profile-image', async () => {
   const result = await pickProfileImagePath();

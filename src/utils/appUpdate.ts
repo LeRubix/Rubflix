@@ -1,7 +1,8 @@
-const CACHE_KEY = 'kudflix_update_check_v1';
+const CACHE_KEY = 'kudflix_update_check_v2';
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const GITHUB_LATEST =
-  'https://api.github.com/repos/NekoIsUnavailable/Kudflix/releases/latest';
+  'https://api.github.com/repos/LeRubix/Rubflix/releases/latest';
+export const RELEASES_URL = 'https://github.com/LeRubix/Rubflix/releases/latest';
 
 export type AppUpdateInfo =
   | { status: 'update'; latestVersion: string; releaseUrl: string | null }
@@ -134,4 +135,63 @@ export function scheduleAppUpdateCheck(
   } else {
     setTimeout(run, 0);
   }
+}
+
+// --- Installing an update ------------------------------------------------------
+
+export type UpdateInstallState =
+  | { phase: 'idle' }
+  | { phase: 'downloading'; received: number; total: number }
+  | { phase: 'ready' }
+  | { phase: 'installing' }
+  | { phase: 'error'; message: string };
+
+let installState: UpdateInstallState = { phase: 'idle' };
+const installListeners = new Set<() => void>();
+
+function setInstallState(next: UpdateInstallState) {
+  installState = next;
+  installListeners.forEach((l) => l());
+}
+
+export function getUpdateInstallState(): UpdateInstallState {
+  return installState;
+}
+
+export function subscribeUpdateInstall(listener: () => void): () => void {
+  installListeners.add(listener);
+  return () => installListeners.delete(listener);
+}
+
+/** True when this build can download and run the installer itself. */
+export function canInstallUpdates(): boolean {
+  return Boolean(window.electronAPI?.appUpdateDownload && window.electronAPI?.appUpdateInstall);
+}
+
+/** Downloads the release's installer (checked against GitHub's checksum). */
+export async function downloadAppUpdate(version: string): Promise<void> {
+  const api = window.electronAPI;
+  if (!api?.appUpdateDownload) return;
+  if (installState.phase === 'downloading' || installState.phase === 'ready' || installState.phase === 'installing') return;
+  setInstallState({ phase: 'downloading', received: 0, total: 0 });
+  const off = api.onAppUpdateProgress?.((p) => {
+    if (installState.phase === 'downloading') setInstallState({ phase: 'downloading', received: p.received, total: p.total });
+  });
+  try {
+    const res = await api.appUpdateDownload(version);
+    setInstallState(res.ok ? { phase: 'ready' } : { phase: 'error', message: res.error || 'The download failed.' });
+  } catch (err) {
+    setInstallState({ phase: 'error', message: err instanceof Error ? err.message : 'The download failed.' });
+  } finally {
+    off?.();
+  }
+}
+
+/** Closes Kudflix, installs the downloaded update and reopens it. */
+export async function installAppUpdate(): Promise<void> {
+  const api = window.electronAPI;
+  if (!api?.appUpdateInstall || installState.phase !== 'ready') return;
+  setInstallState({ phase: 'installing' });
+  const res = await api.appUpdateInstall();
+  if (!res.ok) setInstallState({ phase: 'error', message: res.error || "The update couldn't be started." });
 }

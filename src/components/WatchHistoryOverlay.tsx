@@ -3,7 +3,7 @@ import { History, Play, Info, X, Trash2, Plus, Pencil, Check, FolderX, Download,
 import { motion, AnimatePresence } from 'framer-motion';
 import type { LocalFile } from './NetflixUI';
 import { useWatchHistory } from '../hooks/useWatchHistory';
-import { clearWatchHistory, exportWatchHistory, removeWatchHistoryEntry, updateWatchHistoryWatchedAt, type WatchHistoryEntry } from '../utils/watchHistory';
+import { clearWatchHistory, exportWatchHistory, historyEpisodeName, historyEpisodeSubtitle, removeWatchHistoryEntry, updateWatchHistoryWatchedAt, type WatchHistoryEntry } from '../utils/watchHistory';
 import { WatchHistoryImportPanel } from './WatchHistoryImportPanel';
 import { getWatchHistoryThumb } from '../utils/thumbnailCache';
 import { formatDurationShort } from '../utils/subtitles';
@@ -154,6 +154,15 @@ function HistoryRow({
   };
 
   const genreLabel = formatHistoryGenre(entry.genre, entry.mediaType);
+  // Episode names are worked out again when shown, so older entries saved with a
+  // bad name from the filename ("Enthusiasm", "+") show the right one.
+  const subtitle = useMemo(() => {
+    if (entry.mediaType !== 'episode') return entry.subtitle;
+    const code = entry.subtitle?.split(' · ')[0];
+    const codeOk = code && /^S\d+:E\d+$/i.test(code) ? code : undefined;
+    const name = historyEpisodeName(entry.path, { video: liveFile, metaKey: entry.metaKey, seriesTitle: entry.seriesTitle ?? entry.title });
+    return historyEpisodeSubtitle(codeOk, name);
+  }, [entry, liveFile]);
 
   return (
     <div className="group/row flex gap-4 md:gap-6 py-4 border-b border-gray-800/80 last:border-0">
@@ -185,7 +194,7 @@ function HistoryRow({
             </span>
           )}
         </div>
-        {entry.subtitle && <p className="text-sm text-gray-400 truncate">{entry.subtitle}</p>}
+        {subtitle && <p className="text-sm text-gray-400 truncate">{subtitle}</p>}
         <div className="flex flex-wrap items-center gap-2 mt-0.5">
           {editingDate ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-700 bg-[#181818] px-2.5 py-2">
@@ -306,7 +315,7 @@ export function WatchHistoryOverlay({
     return history.filter((e) => {
       if (kind !== 'all' && e.mediaType !== kind) return false;
       if (!q) return true;
-      return [e.title, e.seriesTitle, e.subtitle, e.year, e.genre].some((t) => t?.toLowerCase().includes(q));
+      return [e.title, e.seriesTitle, e.subtitle, e.year, e.genre, e.mediaType === 'episode' ? historyEpisodeName(e.path, { metaKey: e.metaKey }) : undefined].some((t) => t?.toLowerCase().includes(q));
     });
   }, [history, query, kind]);
 

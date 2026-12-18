@@ -116,8 +116,13 @@ function stripReleaseClutter(name: string, year: string): string {
     .trim();
 }
 
+/** Release details that end an episode name in a filename ("Hades 2160p AMZN..."). */
+const EPISODE_TAIL_TAG =
+  /(?:^|[\s._\-(\[])(?:\d{3,4}p|4k|uhd|web[\s.\-]?(?:dl|rip)|webrip|blu-?ray|bdrip|brrip|hdtv|dvdrip|remux|amzn|dsnp|hmax|atvp|hulu|x26[45]|h[\s.]?26[45]|hevc|avc|10bit|hdr10\+?|dv|ddp?\d|aac|ac3|eac3|proper|repack)(?=$|[\s._\-)\]])/i;
+
 function stripEpisodePart(raw: string): string {
-  let s = raw;
+  const tag = EPISODE_TAIL_TAG.exec(raw);
+  let s = tag ? raw.slice(0, tag.index) : raw;
   s = s.replace(/\bddp\d*(?:\.\d+)?\b/gi, ' ');
   s = s.replace(/\([^)]*(?:1080p|2160p|720p|480p|bluray|webrip|web-?dl|x265|x264|h265|h\.?\s*265)[^)]*\)/gi, ' ');
   s = s.replace(/\[[^\]]*\]/g, ' ');
@@ -127,7 +132,9 @@ function stripEpisodePart(raw: string): string {
   s = s.replace(EDITION_TAGS, ' ');
   s = s.replace(/[._-]+/g, ' ');
   s = s.replace(/\b\d\s+\d\b/g, ' ');
-  return s.replace(/\s{2,}/g, ' ').trim();
+  s = s.replace(/\s{2,}/g, ' ').trim();
+  // Leftovers like the "+" of "HDR10+" aren't a title.
+  return /[A-Za-z]{2}/.test(s) ? s : '';
 }
 
 function isEpisodeFilename(name: string): boolean {
@@ -167,16 +174,9 @@ export function parseEpisodeFilename(filename: string): {
   const season = parseInt(seMatch[1], 10);
   const episode = parseInt(seMatch[2], 10);
   const after = withoutExt.slice(seMatch.index + seMatch[0].length);
-  let episodeTitle = stripEpisodePart(after.replace(/^[.\s_-]+/, ''));
-
-  if (!episodeTitle) {
-    const before = withoutExt.slice(0, seMatch.index).trim();
-    const year = extractYearFromName(before);
-    const beforeClean = stripReleaseClutter(before.replace(/[._-]+/g, ' '), year);
-    const showPart = beforeClean.replace(/\s*S\d{1,2}E\d{1,2}\s*.*$/i, '').trim();
-    const tailMatch = showPart.match(/(?:^.*\s)?([A-Za-z][A-Za-z\s'-]{1,40})$/);
-    episodeTitle = tailMatch?.[1]?.trim() || '';
-  }
+  // Nothing after the code (Curb.Your.Enthusiasm.S10E01.1080p...) means the file
+  // has no episode name; the code stands in rather than part of the show's name.
+  const episodeTitle = stripEpisodePart(after.replace(/^[.\s_-]+/, ''));
 
   return {
     episodeTitle: episodeTitle || `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`,

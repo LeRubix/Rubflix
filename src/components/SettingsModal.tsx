@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { ProfileImageCropModal } from './ProfileImageCropModal';
 import { useProfileImageCropFlow } from '../hooks/useProfileImageCropFlow';
 import type { AppUpdateInfo } from '../utils/appUpdate';
+import { UpdateActionButton } from './UpdateAvailableNotice';
 import { getBundledAppVersion, resolveAppVersion } from '../utils/appVersion';
 import { X, Palette, Image as ImageIcon, MonitorPlay, ScreenShare, SlidersHorizontal, Check, User, Upload, Edit2, FolderOpen, Trash2, Plus, RefreshCw, LayoutGrid, Info, AlertTriangle } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -1051,9 +1052,11 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                   }
                 >
                   {appUpdateInfo?.status === 'update' && appUpdateInfo.latestVersion ? (
-                    <a href={appUpdateInfo.releaseUrl ?? REPO_URL} target="_blank" rel="noreferrer" className={BTN_PRIMARY}>
-                      Get update
-                    </a>
+                    <UpdateActionButton
+                      latestVersion={appUpdateInfo.latestVersion}
+                      releaseUrl={appUpdateInfo.releaseUrl}
+                      className={`${BTN_PRIMARY} disabled:opacity-60`}
+                    />
                   ) : (
                     <a href={REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
                       Release notes

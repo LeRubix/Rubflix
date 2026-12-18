@@ -182,6 +182,9 @@ declare global {
       pickProfileImage: () => Promise<string | null>;
       saveProfileImage: (dataUrl: string) => Promise<string | null>;
       getAppVersion: () => Promise<string>;
+      appUpdateDownload?: (version: string) => Promise<{ ok: boolean; error?: string }>;
+      appUpdateInstall?: () => Promise<{ ok: boolean; error?: string }>;
+      onAppUpdateProgress?: (callback: (p: { received: number; total: number }) => void) => () => void;
       selectWallpaperImage: () => Promise<string | null>;
       playInExternalPlayer: (playerPath: string, videoPath: string) => Promise<void>;
       probeMedia: (videoPath: string) => Promise<{ audioCodec: string | null; hasAudio: boolean | null }>;

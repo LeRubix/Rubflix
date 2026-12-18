@@ -3,7 +3,9 @@ import { getPlayerDisplayTitle, getLibraryDisplayTitle } from './displayTitle';
 import { deleteWatchHistoryThumb, setWatchHistoryThumb } from './thumbnailCache';
 
 import { historyThresholdSeconds } from './playbackTracker';
-import { cacheKey, getTMDBLookupOptions, isAniListVideo } from './tmdb';
+import { cacheKey, getCachedByKey, getCachedEpisodeMeta, getCachedForVideo, getTMDBLookupOptions, isAniListVideo } from './tmdb';
+import { resolveEpisodeNumbers } from './episodeParsing';
+import { basenameFromPath, parseEpisodeFilename } from './metadata';
 import { isTmdbDisabled } from './mediaOverrides';
 
 /** Playing the same file again within this window extends its entry instead of adding one. */
@@ -84,6 +86,39 @@ export function episodeCodeFromFile(video: LocalFile): string | undefined {
   return m ? `S${parseInt(m[1], 10)}:E${parseInt(m[2], 10)}` : undefined;
 }
 
+/**
+ * An episode's name for history: TMDB's when Kudflix has it cached, else the
+ * name in the filename. Null when neither has one (only the S01E01 code).
+ */
+export function historyEpisodeName(
+  path: string,
+  opts: { video?: LocalFile | null; metaKey?: string; seriesTitle?: string } = {},
+): string | null {
+  const { video, metaKey, seriesTitle } = opts;
+  const fileName = video?.name ?? basenameFromPath(path);
+  try {
+    const meta =
+      video && !isTmdbDisabled(video) ? getCachedForVideo(video) : metaKey ? getCachedByKey(metaKey) : null;
+    const nums = resolveEpisodeNumbers(fileName, video?.relativePath);
+    if (meta?.tvId && nums) {
+      const name = getCachedEpisodeMeta(meta.tvId, nums.season, nums.episode)?.name?.trim();
+      if (name) return name;
+    }
+  } catch {
+    // fall back to the filename
+  }
+  const parsed = parseEpisodeFilename(fileName).episodeTitle.trim();
+  if (!parsed || /^s\d+e\d+$/i.test(parsed)) return null;
+  if (seriesTitle && parsed.toLowerCase() === seriesTitle.trim().toLowerCase()) return null;
+  return parsed;
+}
+
+/** "S1:E2 · Name" for an episode's history entry. */
+export function historyEpisodeSubtitle(code: string | undefined, name: string | null): string | undefined {
+  const parts = [code, name ?? undefined].filter(Boolean);
+  return parts.length ? parts.join(' · ') : undefined;
+}
+
 function pickThumbnail(video: LocalFile): string | null {
   const t = video.thumbnail || video.meta?.poster;
   if (!t) return null;
@@ -103,14 +138,12 @@ function buildEntryFields(
   const isEpisode = video.category === 'tv' && !video.isFolder;
   const mediaType = isEpisode ? 'episode' : 'movie';
   const seriesTitle = isEpisode ? getPlayerDisplayTitle(video) : undefined;
-  const episodeTitle = isEpisode ? getLibraryDisplayTitle(video) : undefined;
-  const title = isEpisode ? seriesTitle || episodeTitle || video.name : getPlayerDisplayTitle(video);
+  const episodeTitle = isEpisode ? historyEpisodeName(video.path, { video, seriesTitle }) : undefined;
+  const title = isEpisode ? seriesTitle || episodeTitle || getLibraryDisplayTitle(video) : getPlayerDisplayTitle(video);
 
   let subtitle: string | undefined;
   if (isEpisode) {
-    const code = episodeCode ?? episodeCodeFromFile(video);
-    const parts = [code, episodeTitle !== seriesTitle ? episodeTitle : undefined].filter(Boolean);
-    subtitle = parts.length > 0 ? parts.join(' · ') : undefined;
+    subtitle = historyEpisodeSubtitle(episodeCode ?? episodeCodeFromFile(video), episodeTitle ?? null);
   }
 
   const dur = duration > 0 ? duration : video.duration ?? 0;
