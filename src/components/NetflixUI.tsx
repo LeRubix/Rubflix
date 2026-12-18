@@ -20,8 +20,10 @@ import {
 import { enrichEpisodesBatch } from '../utils/libraryLoader';
 import { useTMDB } from '../hooks/useTMDB';
 import { useTMDBDetails } from '../hooks/useTMDBDetails';
+import { useTitleLogo, type ResolvedLogo } from '../hooks/useTitleLogo';
+import { TitleLogoImage } from './TitleLogo';
 import { getMediaOverride, isTmdbDisabled, type MediaOverride } from '../utils/mediaOverrides';
-import { parseSkipSecondsField } from '../utils/showSkip';
+import { formatTimeField, parseSkipSecondsField, parseTimeField } from '../utils/showSkip';
 import { useImageBrightness } from '../hooks/useImageBrightness';
 import { EpisodeRow } from './EpisodeRow';
 import { WatchedEyeIndicator } from './WatchedEyeIndicator';
@@ -367,24 +369,40 @@ function ReviewScore({ tmdb, className = '' }: { tmdb: TMDBResult | null | undef
 }
 
 // --- Thumbnail title with Bebas Neue + adaptive contrast ---
-function ThumbnailTitle({ title, imageSrc, className = '' }: { title: string; imageSrc?: string; className?: string }) {
+function ThumbnailTitle({
+  title,
+  imageSrc,
+  logo,
+  className = '',
+}: {
+  title: string;
+  imageSrc?: string;
+  logo?: ResolvedLogo | null;
+  className?: string;
+}) {
   const brightness = useImageBrightness(imageSrc);
-  const isLight = brightness === 'light';
+  const isLight = brightness === 'light' && !logo;
 
   return (
     <>
       <div
-        className={`absolute bottom-0 left-0 right-0 h-14 pointer-events-none ${
+        className={`absolute bottom-0 left-0 right-0 pointer-events-none ${logo ? 'h-[55%]' : 'h-14'} ${
           isLight ? 'bg-gradient-to-t from-white/80 via-white/30 to-transparent' : 'bg-gradient-to-t from-black/80 via-black/30 to-transparent'
         }`}
       />
-      <div
-        className={`absolute bottom-2 left-2 right-2 truncate font-bebas tracking-wide text-base leading-tight z-10 ${
-          isLight ? 'text-black' : 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]'
-        } ${className}`}
-      >
-        {title}
-      </div>
+      {logo ? (
+        <div className="absolute left-2.5 right-2.5 bottom-2.5 flex items-end pointer-events-none z-10">
+          <TitleLogoImage logo={logo} title={title} cardWidth />
+        </div>
+      ) : (
+        <div
+          className={`absolute bottom-2 left-2 right-2 truncate font-bebas tracking-wide text-base leading-tight z-10 ${
+            isLight ? 'text-black' : 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]'
+          } ${className}`}
+        >
+          {title}
+        </div>
+      )}
     </>
   );
 }
@@ -438,7 +456,6 @@ export function GridViewModal({
   const playRandom = () => {
     if (sortedVideos.length === 0) return;
     const pick = sortedVideos[Math.floor(Math.random() * sortedVideos.length)];
-    onClose();
     onPlay(pick);
   };
 
@@ -504,7 +521,7 @@ export function GridViewModal({
             <VideoCollection
               videos={sortedVideos}
               view={view}
-              onPlay={(v) => { onClose(); onPlay(v); }}
+              onPlay={onPlay}
               onInfo={(v) => { onClose(); onInfo(v); }}
               progresses={progresses}
               activeProfileId={activeProfileId}
@@ -582,6 +599,7 @@ export function DetailModal({
 }) {
   const useLocalOnly = isTmdbDisabled(video);
   const tmdb = useTMDBDetails(video);
+  const modalLogo = useTitleLogo(video, tmdb);
   const recommendation = useRecommendationExplanation(video);
   const [isEditing, setIsEditing] = useState(false);
   const currentOverride = getMediaOverride(video.path);
@@ -599,6 +617,8 @@ export function DetailModal({
       currentOverride?.outroSkipSeconds != null
         ? String(currentOverride.outroSkipSeconds)
         : '',
+    introStart: formatTimeField(currentOverride?.introStartSeconds),
+    introEnd: formatTimeField(currentOverride?.introEndSeconds),
   });
   const [editError, setEditError] = useState<string | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -620,6 +640,8 @@ export function DetailModal({
       useSeriesThumbnailForEpisodes: ov?.useSeriesThumbnailForEpisodes ?? false,
       outroSkipSeconds:
         ov?.outroSkipSeconds != null ? String(ov.outroSkipSeconds) : '',
+      introStart: formatTimeField(ov?.introStartSeconds),
+      introEnd: formatTimeField(ov?.introEndSeconds),
     });
     setEditError(null);
     setIsEditing(false);
@@ -656,6 +678,18 @@ export function DetailModal({
       setEditError('Outro skip must be a non-negative number of seconds.');
       return;
     }
+    const introStart = video.isFolder ? parseTimeField(editForm.introStart) : undefined;
+    const introEnd = video.isFolder ? parseTimeField(editForm.introEnd) : undefined;
+    if (video.isFolder && (editForm.introStart.trim() || editForm.introEnd.trim())) {
+      if (introStart === undefined || introEnd === undefined || Number.isNaN(introStart) || Number.isNaN(introEnd)) {
+        setEditError('Set both intro times, like 0:45 and 1:30, or leave both empty.');
+        return;
+      }
+      if (introEnd <= introStart) {
+        setEditError('The intro has to end after it starts.');
+        return;
+      }
+    }
 
     const override: MediaOverride = {
       title: editForm.title.trim() || undefined,
@@ -668,6 +702,7 @@ export function DetailModal({
       disableTmdb: editForm.disableTmdb,
       useSeriesThumbnailForEpisodes: video.isFolder ? editForm.useSeriesThumbnailForEpisodes : undefined,
       outroSkipSeconds: video.isFolder ? outroParsed : undefined,
+      ...(video.isFolder ? { introStartSeconds: introStart, introEndSeconds: introEnd } : {}),
     };
     onUpdate?.(video.path, override);
     setIsEditing(false);
@@ -888,7 +923,18 @@ export function DetailModal({
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-[#181818] via-[#181818]/20 to-transparent" />
             <div className="absolute bottom-6 left-10 max-w-2xl">
-              <h2 className="text-4xl md:text-5xl font-bold text-white drop-shadow-md mb-6">{getDisplayTitle(video)}</h2>
+              {modalLogo ? (
+                <h2 className="mb-6">
+                  <TitleLogoImage
+                    logo={modalLogo}
+                    title={getDisplayTitle(video)}
+                    fit={{ area: 50, maxWidth: 18, maxHeight: 6 }}
+                    className="max-w-[45vw]"
+                  />
+                </h2>
+              ) : (
+                <h2 className="text-4xl md:text-5xl font-bold text-white drop-shadow-md mb-6">{getDisplayTitle(video)}</h2>
+              )}
               <div className="flex gap-3">
                 <button 
                   onClick={() => {
@@ -1127,6 +1173,33 @@ export function DetailModal({
                       />
                       <p className="text-xs text-gray-500 mt-1">
                         Next Episode appears this many seconds before the end (default 20 if empty).
+                      </p>
+                    </div>
+                  )}
+                  {video.isFolder && (
+                    <div>
+                      <label className="text-xs font-semibold text-gray-500 block mb-1">Intro (every episode)</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editForm.introStart}
+                          onChange={(e) => setEditForm({ ...editForm, introStart: e.target.value })}
+                          placeholder="Starts, e.g. 0:45"
+                          className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
+                        />
+                        <span className="text-gray-500">to</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editForm.introEnd}
+                          onChange={(e) => setEditForm({ ...editForm, introEnd: e.target.value })}
+                          placeholder="Ends, e.g. 1:30"
+                          className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
+                        />
+                      </div>
+                      <p className="text-xs text-gray-500 mt-1">
+                        Only if Skip Intro gets this show wrong. Leave empty to detect it automatically.
                       </p>
                     </div>
                   )}
@@ -1388,6 +1461,12 @@ function VideoCardImpl({
 }) {
   const [isHovered, setIsHovered] = useState(false);
   const [listPickerOpen, setListPickerOpen] = useState(false);
+  // The library stays mounted under the player: stop this card's hover preview video.
+  useEffect(() => {
+    const stop = () => setIsHovered(false);
+    window.addEventListener('kudflix-player-start', stop);
+    return () => window.removeEventListener('kudflix-player-start', stop);
+  }, []);
   const hoverTimeoutRef = useRef<number | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const useLocalOnly = isTmdbDisabled(video);
@@ -1396,6 +1475,8 @@ function VideoCardImpl({
   const isGrid = variant === 'grid';
   const allowHover = !isGrid || enableHoverExpansion;
   const cardImageSrc = useLocalOnly ? tmdbArtwork(null, video) : tmdbArtwork(tmdb, video);
+  const titleLogo = useTitleLogo(video, tmdb);
+  const cardLogo = cardImageSrc ? titleLogo : null;
 
   const playTarget = resolvePlayTarget(video);
   const useStaticPreview = video.isFolder && !video.resumeEpisode;
@@ -1451,7 +1532,7 @@ function VideoCardImpl({
             {getDisplayTitle(video)}
           </div>
         )}
-        <ThumbnailTitle title={getDisplayTitle(video)} imageSrc={cardImageSrc} />
+        <ThumbnailTitle title={getDisplayTitle(video)} imageSrc={cardImageSrc} logo={cardLogo} />
         {watched && watchedIndicatorMode === 'always' && (
           <WatchedEyeIndicator
             imageSrc={cardImageSrc}
@@ -1473,8 +1554,21 @@ function VideoCardImpl({
           <motion.div 
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: isGrid ? 1.15 : 1.3 }}
-            exit={{ opacity: 0, scale: 0.95 }}
+            // A closing card mustn't catch the pointer (it can sit over the next row's title).
+            exit={{ opacity: 0, scale: 0.95, pointerEvents: 'none' }}
             transition={{ duration: 0.2 }}
+            // The open card hangs over the next row's title; the title wins there
+            // (as when the card was clipped), so "Explore all" still works.
+            onMouseMove={(e) => {
+              if (isGrid || listPickerOpen) return;
+              for (const bar of document.querySelectorAll('[data-row-title]')) {
+                const r = bar.getBoundingClientRect();
+                if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+                  handleMouseLeave();
+                  return;
+                }
+              }
+            }}
             className={
               isGrid
                 ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[115%] bg-[#181818] rounded-md shadow-[0_10px_40px_rgba(0,0,0,0.9)] z-[600] overflow-hidden border border-gray-700/50'
@@ -1881,10 +1975,14 @@ export function ContentRow({
     mediaTypeProp ?? (title === 'Movies' ? 'movie' : title === 'Series' ? 'tv' : undefined);
 
   return (
-    <div className="mb-8 relative group z-20 hover:z-50">
+    <div className="mb-8 flow-root relative group z-20 hover:z-50">
       <div
+        data-row-title
         className={`relative z-10 flex items-center gap-2 mb-2 px-10 py-2 w-full ${expandable ? 'cursor-pointer' : ''}`}
         onMouseEnter={() => setTitleHovered(true)}
+        // Also on move: a hover card that was covering the title can close
+        // under a still pointer, and then no mouseenter ever arrives.
+        onMouseMove={() => { if (!titleHovered) setTitleHovered(true); }}
         onMouseLeave={() => setTitleHovered(false)}
         onClick={() => expandable && setShowGrid(true)}
       >
@@ -1906,7 +2004,7 @@ export function ContentRow({
           listId={userListId}
           catalog={bulkAddCatalog}
           onClose={() => setShowGrid(false)}
-          onPlay={(v) => { setShowGrid(false); onPlay(v); }}
+          onPlay={onPlay}
           onInfo={(v) => { setShowGrid(false); onInfo(v); }}
           onListDeleted={() => setShowGrid(false)}
           progresses={progresses}
@@ -1918,7 +2016,7 @@ export function ContentRow({
           title={title}
           videos={videos}
           onClose={() => setShowGrid(false)}
-          onPlay={(v) => { setShowGrid(false); onPlay(v); }}
+          onPlay={onPlay}
           onInfo={(v) => { setShowGrid(false); onInfo(v); }}
           progresses={progresses}
           sortable={expandable}
@@ -1952,7 +2050,7 @@ export function ContentRow({
       <div 
         ref={rowRef}
         onScroll={handleScroll}
-        className={`relative z-20 flex overflow-x-auto overflow-y-hidden px-10 pt-32 pb-16 -mt-28 hide-scrollbar scroll-smooth pointer-events-none ${isTop10 ? 'gap-5' : 'gap-2'}`}
+        className={`relative z-20 flex overflow-x-auto overflow-y-hidden px-10 pt-32 pb-60 -mt-28 -mb-44 hide-scrollbar scroll-smooth pointer-events-none ${isTop10 ? 'gap-5' : 'gap-2'}`}
       >
         {videos.map((video, i) => {
           const rank = i + 1;

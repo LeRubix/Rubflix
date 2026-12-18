@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectSubtitleFile: () => ipcRenderer.invoke('select-subtitle-file'),
   saveTextFile: (payload) => ipcRenderer.invoke('save-text-file', payload),
   onlineSubtitlesStatus: () => ipcRenderer.invoke('subtitles-online-status'),
+  introGet: (target, season) => ipcRenderer.invoke('intro-get', target, season),
   onlineSubtitlesSearch: (lookup, languages) => ipcRenderer.invoke('subtitles-online-search', lookup, languages),
   onlineSubtitlesDownload: (sub, videoPath) => ipcRenderer.invoke('subtitles-online-download', sub, videoPath),
   onlineSubtitlesLogin: (username, password) => ipcRenderer.invoke('subtitles-online-login', username, password),
@@ -44,6 +45,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Window controls (the window is frameless and transparent)
   windowMinimize: () => ipcRenderer.invoke('window-minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window-toggle-maximize'),
+  windowNativeDrag: () => ipcRenderer.invoke('window-native-drag'),
   windowClose: () => ipcRenderer.invoke('window-close'),
   windowState: () => ipcRenderer.invoke('window-state'),
   onWindowMaximized: (callback) => subscribe('window-maximized', callback),

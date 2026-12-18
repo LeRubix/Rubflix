@@ -6,6 +6,7 @@ import {
   type Profile,
 } from '../utils/profiles';
 import { ProfileImageCropModal } from './ProfileImageCropModal';
+import { useTitleBarPress } from './WindowControls';
 import { useProfileImageCropFlow } from '../hooks/useProfileImageCropFlow';
 
 export type { Profile } from '../utils/profiles';
@@ -25,6 +26,7 @@ export function ProfilesScreen({
   defaultProfileId?: string | null;
   onProfileSettingsChange?: (update: { skipProfilePicker?: boolean; defaultProfileId?: string | null }) => void;
 }) {
+  const titleBarPress = useTitleBarPress();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [editingMode, setEditingMode] = useState(false);
   const [editingProfile, setEditingProfile] = useState<Profile | null>(null);
@@ -199,6 +201,8 @@ export function ProfilesScreen({
   // Who's Watching Screen
   return (
     <div className='fixed inset-0 z-[400] bg-[#141414] flex flex-col items-center justify-center animate-fade-in'>
+      {/* Top strip moves the window (double-click maximizes), like the library's bar. */}
+      <div className='absolute top-0 left-0 right-0 h-14' onPointerDown={titleBarPress} />
       <h1 className='text-4xl md:text-5xl font-bold text-white mb-12 tracking-tight animate-slide-down'>
         {editingMode ? 'Manage Profiles' : "Who's watching?"}
       </h1>

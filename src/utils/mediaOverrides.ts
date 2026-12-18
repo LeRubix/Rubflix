@@ -12,6 +12,9 @@ export interface MediaOverride {
   useSeriesThumbnailForEpisodes?: boolean;
   /** Next-episode UI appears this many seconds before end. */
   outroSkipSeconds?: number;
+  /** Intro times set by hand for every episode of a show (seconds). Beats detection. */
+  introStartSeconds?: number;
+  introEndSeconds?: number;
 }
 
 const STORAGE_KEY = 'netflix_media_overrides';
@@ -73,6 +76,17 @@ export function saveMediaOverride(path: string, override: MediaOverride): void {
       merged.outroSkipSeconds = override.outroSkipSeconds;
     } else {
       delete merged.outroSkipSeconds;
+    }
+  }
+  if ('introStartSeconds' in override || 'introEndSeconds' in override) {
+    const start = override.introStartSeconds;
+    const end = override.introEndSeconds;
+    if (start != null && end != null && start >= 0 && end > start) {
+      merged.introStartSeconds = start;
+      merged.introEndSeconds = end;
+    } else {
+      delete merged.introStartSeconds;
+      delete merged.introEndSeconds;
     }
   }
   all[path] = merged;

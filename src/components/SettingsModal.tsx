@@ -54,6 +54,12 @@ export interface Settings {
   volumeLevelling?: 'auto' | 'always' | 'off';
   /** Thumbnail previews when hovering the player's progress bar. */
   scrubPreviews?: boolean;
+  /** Title logo artwork instead of plain text on cards, the banner and info pages. */
+  titleLogos?: boolean;
+  /** Pause and ask after several episodes play on their own. */
+  askStillWatching?: boolean;
+  /** Skip Intro button (intros found from chapters, audio, or set by hand). */
+  skipIntro?: boolean;
   /** 2: uiScale is relative to the larger 1.15 base (v1.5.1+). */
   uiScaleVersion?: number;
 }
@@ -531,7 +537,7 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
               </Group>
 
               <Group title="Header">
-                <Row title="Watch Online tab" description="How it appears next to Movies.">
+                <Row title="Stream tab" description="How it appears next to Movies.">
                   <ThemedSelect
                     value={settings.watchOnlineNav ?? 'text'}
                     onChange={(v) => setSettings({ ...settings, watchOnlineNav: v })}
@@ -544,6 +550,15 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
               </Group>
 
               <Group title="Titles">
+                <Row
+                  title="Title logos"
+                  description="Show each title's logo artwork instead of plain text, where TMDB has one."
+                >
+                  <Toggle
+                    checked={settings.titleLogos !== false}
+                    onChange={(v) => setSettings({ ...settings, titleLogos: v })}
+                  />
+                </Row>
                 <Row title="Watched indicator" description="The eye icon on watched thumbnails. Watched status is always tracked.">
                   <ThemedSelect
                     value={settings.watchedIndicatorMode}
@@ -679,6 +694,24 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                   <Toggle
                     checked={settings.scrubPreviews !== false}
                     onChange={(v) => setSettings({ ...settings, scrubPreviews: v })}
+                  />
+                </Row>
+                <Row
+                  title="Skip Intro"
+                  description="Show a Skip Intro button during a show's opening. Kudflix finds intros by comparing episodes' audio in the background."
+                >
+                  <Toggle
+                    checked={settings.skipIntro !== false}
+                    onChange={(v) => setSettings({ ...settings, skipIntro: v })}
+                  />
+                </Row>
+                <Row
+                  title="Ask if I'm still watching"
+                  description="After 3 episodes play on their own with no input, pause and check you're still there."
+                >
+                  <Toggle
+                    checked={settings.askStillWatching !== false}
+                    onChange={(v) => setSettings({ ...settings, askStillWatching: v })}
                   />
                 </Row>
               </Group>

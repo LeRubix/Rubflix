@@ -131,7 +131,7 @@ export function OnlineWatchView({ onPlayVideo, accentColor }: OnlineWatchViewPro
       {/* Header & Search Bar */}
       <div className="max-w-4xl mx-auto mb-8 text-center">
         <h2 className="text-3xl md:text-4xl font-extrabold tracking-tight mb-2 drop-shadow-md">
-          Watch Online
+          Stream
         </h2>
         <p className="text-gray-400 text-sm md:text-base max-w-xl mx-auto mb-6">
           Search YouTube videos or paste direct links. Streams directly in Kudflix with native mpv and Discord Rich Presence.

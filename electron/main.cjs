@@ -7,6 +7,8 @@ const { LibraryWatcher } = require('./libraryWatcher.cjs');
 const { Thumbnailer } = require('./thumbnailer.cjs');
 const openSubtitles = require('./opensubtitles.cjs');
 const onlineSubtitles = require('./onlineSubtitles.cjs');
+const introDetect = require('./introDetect.cjs');
+const { enableNativeFrame, startNativeDrag, setNativeMaximized, isNativeMaximized } = require('./windowFrame.cjs');
 const appIcon = require('./appIcon.cjs');
 const { discordRpc } = require('./discordRpc.cjs');
 const { searchOnline } = require('./onlineSearch.cjs');
@@ -63,6 +65,74 @@ function getVideoHwnd() {
   return handle.length >= 8 ? handle.readBigInt64LE(0).toString() : String(handle.readInt32LE(0));
 }
 
+// Maximize is tracked here, not by Windows: on transparent frameless windows
+// Electron's maximize() can just size the window to the screen and leave
+// isMaximized() false, so "restore" did nothing. We fill the work area
+// ourselves and keep the size to go back to.
+let winMaximized = false;
+let restoreBounds = null;
+// With a resizable frame (windowFrame.cjs) Windows' own maximize works, which
+// also gives snapping and drag-down-to-restore. The manual version is the fallback.
+let nativeFrame = false;
+
+function isWinMaximized() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (nativeFrame && isNativeMaximized(mainWindow)) return true;
+  return winMaximized || mainWindow.isMaximized();
+}
+
+function maximizeWin() {
+  if (!mainWindow || mainWindow.isDestroyed() || isWinMaximized()) return;
+  if (nativeFrame && setNativeMaximized(mainWindow, true) && isNativeMaximized(mainWindow)) {
+    sendToRenderer('window-maximized', true);
+    return;
+  }
+  const bounds = mainWindow.getBounds();
+  const work = screen.getDisplayMatching(bounds).workArea;
+  // Already covering the screen (e.g. left over from the old bug): keep a sane size to restore to.
+  const fills = bounds.width >= work.width - 2 && bounds.height >= work.height - 2;
+  restoreBounds = fills
+    ? { width: 1440, height: 810, x: work.x + Math.round((work.width - 1440) / 2), y: work.y + Math.round((work.height - 810) / 2) }
+    : bounds;
+  winMaximized = true;
+  mainWindow.setBounds(work);
+  sendToRenderer('window-maximized', true);
+}
+
+function restoreWin() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (nativeFrame && isNativeMaximized(mainWindow)) {
+    setNativeMaximized(mainWindow, false);
+    sendToRenderer('window-maximized', false);
+    return;
+  }
+  const nativeMax = mainWindow.isMaximized();
+  if (nativeMax) mainWindow.unmaximize();
+  if (winMaximized || nativeMax) {
+    const work = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+    const current = mainWindow.getBounds();
+    const usable = (b) =>
+      b && b.width < work.width - 2 && b.height < work.height - 2 && b.width > 800 && b.height > 400;
+    const centred = {
+      width: Math.min(1440, work.width - 80),
+      height: Math.min(810, work.height - 80),
+    };
+    centred.x = work.x + Math.round((work.width - centred.width) / 2);
+    centred.y = work.y + Math.round((work.height - centred.height) / 2);
+    const target = winMaximized && usable(restoreBounds) ? restoreBounds : usable(current) ? current : centred;
+    winMaximized = false;
+    restoreBounds = null;
+    mainWindow.setBounds(target);
+  }
+  sendToRenderer('window-maximized', false);
+}
+
+function toggleMaximizeWin() {
+  if (isWinMaximized()) restoreWin();
+  else maximizeWin();
+  return isWinMaximized();
+}
+
 // Player fullscreen is our own borderless fullscreen: Electron's setFullScreen
 // is unreliable for transparent windows on Windows (isFullScreen() goes stale,
 // so toggling can't leave it, and bounds aren't restored). Covering the whole
@@ -75,17 +145,17 @@ function setPlayerFullscreen(fullscreen) {
   if (fullscreen === playerFullscreen) return playerFullscreen;
 
   if (fullscreen) {
-    const maximized = mainWindow.isMaximized();
-    preFullscreenPlacement = { bounds: mainWindow.getNormalBounds(), maximized };
+    const maximized = isWinMaximized();
     const display = screen.getDisplayMatching(mainWindow.getBounds());
-    if (maximized) mainWindow.unmaximize();
+    if (maximized) restoreWin();
+    preFullscreenPlacement = { bounds: mainWindow.getBounds(), maximized };
     mainWindow.setBounds(display.bounds);
   } else {
     const placement = preFullscreenPlacement;
     preFullscreenPlacement = null;
     if (placement) {
       mainWindow.setBounds(placement.bounds);
-      if (placement.maximized) mainWindow.maximize();
+      if (placement.maximized) maximizeWin();
     }
   }
 
@@ -159,6 +229,7 @@ function createWindow() {
 
   // Windows can reset the taskbar icon while the window is being shown
   mainWindow.once('ready-to-show', () => applyAppIcon(currentIconVariant));
+  nativeFrame = enableNativeFrame(mainWindow);
 
   // target="_blank" links (Letterboxd, TMDB, GitHub...) open in the default
   // browser instead of a bare Electron window.
@@ -175,6 +246,27 @@ function createWindow() {
 
   mainWindow.on('maximize', () => sendToRenderer('window-maximized', true));
   mainWindow.on('unmaximize', () => sendToRenderer('window-maximized', false));
+  // Snapping / drag-to-restore change the state without Electron's events on
+  // transparent windows, so keep the Maximize/Restore button in step by size.
+  let lastMaxSent = null;
+  mainWindow.on('resize', () => {
+    const m = isWinMaximized();
+    if (m !== lastMaxSent) {
+      lastMaxSent = m;
+      sendToRenderer('window-maximized', m);
+    }
+  });
+  // Resizing a maximized window by its edge makes it a normal window again.
+  mainWindow.on('resized', () => {
+    if (!winMaximized || playerFullscreen) return;
+    const b = mainWindow.getBounds();
+    const work = screen.getDisplayMatching(b).workArea;
+    if (b.width !== work.width || b.height !== work.height) {
+      winMaximized = false;
+      restoreBounds = null;
+      sendToRenderer('window-maximized', false);
+    }
+  });
 
   mainWindow.on('close', (event) => {
     if (playerSession && !allowClose) {
@@ -197,6 +289,7 @@ function createWindow() {
 }
 
 app.on('before-quit', () => {
+  introDetect.stop();
   thumbnailer?.stop();
   mpvController.close();
   libraryWatcher.stop();
@@ -602,11 +695,15 @@ ipcMain.handle('select-subtitle-file', async (event) => {
 ipcMain.handle('window-minimize', () => { mainWindow?.minimize(); });
 ipcMain.handle('window-toggle-maximize', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
-  if (mainWindow.isMaximized()) mainWindow.unmaximize();
-  else mainWindow.maximize();
-  return mainWindow.isMaximized();
+  return toggleMaximizeWin();
 });
 ipcMain.handle('window-close', () => { mainWindow?.close(); });
+// Library top bar: hand the press to Windows' own move loop, which gives
+// snapping, Snap Layouts and drag-down-to-restore like any window.
+ipcMain.handle('window-native-drag', () => {
+  if (!mainWindow || mainWindow.isDestroyed() || playerFullscreen) return false;
+  return startNativeDrag(mainWindow);
+});
 
 // Custom title-bar drag for the player strip. CSS app-region drag swallows mouse
 // events (so the auto-hiding controls think the pointer went idle), ignores
@@ -630,12 +727,12 @@ function stepWindowDrag() {
     if (Math.abs(cursor.x - drag.startCursor.x) < DRAG_THRESHOLD &&
         Math.abs(cursor.y - drag.startCursor.y) < DRAG_THRESHOLD) return;
     drag.moved = true;
-    if (mainWindow.isMaximized()) {
+    if (isWinMaximized()) {
       // Like Windows: restore to the normal size, keeping the cursor at the same
       // relative spot along the bar.
       const max = mainWindow.getBounds();
       const fraction = (drag.startCursor.x - max.x) / Math.max(1, max.width);
-      mainWindow.unmaximize();
+      restoreWin();
       const normal = mainWindow.getBounds();
       drag.offset = {
         x: Math.round(normal.width * fraction),
@@ -669,10 +766,10 @@ ipcMain.handle('window-drag-end', () => {
   // Dropping at the top edge of a screen maximizes, like Aero Snap.
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
-  if (cursor.y <= display.bounds.y + 1) mainWindow.maximize();
+  if (cursor.y <= display.bounds.y + 1) maximizeWin();
 });
 ipcMain.handle('window-state', () => ({
-  maximized: Boolean(mainWindow?.isMaximized()),
+  maximized: isWinMaximized(),
   fullscreen: playerFullscreen,
 }));
 
@@ -698,6 +795,13 @@ const subtitleCall = (fn) => async (_event, ...args) => {
     return { ok: false, error: err?.message || 'Something went wrong', status: err?.status ?? 0, limitReached: !!err?.limitReached };
   }
 };
+ipcMain.handle('intro-get', async (_e, target, season) => {
+  try {
+    return await introDetect.getIntro(target, season);
+  } catch {
+    return null;
+  }
+});
 ipcMain.handle('subtitles-online-status', async () => onlineSubtitles.status());
 ipcMain.handle('subtitles-online-search', subtitleCall((lookup, languages) => onlineSubtitles.search(lookup, languages)));
 ipcMain.handle('subtitles-online-download', subtitleCall((sub, videoPath) => onlineSubtitles.download(sub, videoPath)));

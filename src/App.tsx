@@ -20,7 +20,7 @@ import {
 } from './utils/mediaOverrides';
 import { parseEpisodeFilename, resolveFileMeta } from './utils/metadata';
 import { getPlayerDisplayTitle } from './utils/displayTitle';
-import { getAdjacentEpisodes } from './utils/episodeNavigation';
+import { getAdjacentEpisodes, getSeasonEpisodes } from './utils/episodeNavigation';
 import { resolveEpisodeNumbers, parseEpisodeFromText } from './utils/episodeParsing';
 import { getShowSkipSettings } from './utils/showSkip';
 import { loadSettings, saveSettings, uiZoom } from './utils/settings';
@@ -55,6 +55,9 @@ import {
   getCachedForVideo,
 } from './utils/tmdb';
 import { useTMDB } from './hooks/useTMDB';
+import { useTitleLogo } from './hooks/useTitleLogo';
+import { TitleLogoImage } from './components/TitleLogo';
+import { useTitleBarPress } from './components/WindowControls';
 import { isTmdbDisabled } from './utils/mediaOverrides';
 import { setManualWatched } from './utils/watched';
 import {
@@ -113,6 +116,7 @@ function WatchOnlineIcon({ className }: { className?: string }) {
 }
 
 export default function App() {
+  const titleBarPress = useTitleBarPress();
   const [activeProfile, setActiveProfile] = useState<string | null>(null);
   
   const [activeTab, setActiveTab] = useState<'home' | 'tv' | 'movies' | 'online'>('home');
@@ -516,7 +520,8 @@ export default function App() {
     if (video.duration && startTime > video.duration - 30) startTime = 0;
     const allKnown = filesRef.current.length > 0 ? filesRef.current : files;
     const { prev, next } = getAdjacentEpisodes(allKnown, video);
-    const { outroSkipSeconds } = getShowSkipSettings(video);
+    const { outroSkipSeconds, intro: introOverride } = getShowSkipSettings(video);
+    const introSeason = getSeasonEpisodes(allKnown, video).map((e) => e.path);
 
     const httpsArt = (...urls: (string | null | undefined)[]): string | undefined => {
       for (const c of urls) {
@@ -586,6 +591,8 @@ export default function App() {
       profileId: activeProfile,
       startTime,
       outroSkipSeconds: outroSkipSeconds > 0 ? outroSkipSeconds : undefined,
+      introSeason: introSeason.length > 1 ? introSeason : undefined,
+      introOverride: introOverride ?? undefined,
       year: year ? String(year) : undefined,
       imdbUrl,
       prev: prev
@@ -635,6 +642,7 @@ export default function App() {
     if (leaving && activeProfile && leaving.path !== target.path) logPlayback(activeProfile, leaving, null);
     playingVideoRef.current = target;
     setPlayingVideo(target);
+    window.dispatchEvent(new Event('kudflix-player-start'));
     window.electronAPI.playerStart(session);
   };
 
@@ -892,6 +900,7 @@ export default function App() {
   const featured = heroCatalog.length > 0 ? heroCatalog[featuredIndex % heroCatalog.length] : null;
   const featuredLocalOnly = isTmdbDisabled(featured);
   const featuredTmdb = useTMDB(featured);
+  const featuredLogo = useTitleLogo(featured, featuredTmdb);
   const featuredPlayTarget = featured ? resolvePlayTarget(featured) : null;
   const featuredImageSrc = featured
     ? (tmdbArtwork(featuredLocalOnly ? null : featuredTmdb, featured) || featured.localFanart || featured.localPoster || featured.thumbnail)
@@ -996,18 +1005,21 @@ export default function App() {
       {activeProfile && (
         <>
           {/* Top Navbar */}
+            {/* The bar moves the window: empty parts of it (the bar and the
+                data-drag-area gaps) start a Windows drag; double-click maximizes. */}
             <nav 
-              className="fixed top-0 w-full z-50 bg-gradient-to-b from-black/90 via-black/50 to-transparent px-10 py-4 flex items-center justify-between pointer-events-none transition-all duration-300 origin-top"
-              style={{ WebkitAppRegion: 'drag', zoom: 1.15 } as any}
+              className="fixed top-0 w-full z-50 bg-gradient-to-b from-black/90 via-black/50 to-transparent px-10 py-4 flex items-center justify-between transition-all duration-300 origin-top"
+              style={{ zoom: 1.15 }}
+              onPointerDown={titleBarPress}
             >
-              <div className="flex items-center gap-8" style={{ WebkitAppRegion: 'no-drag' } as any}>
-                <div className="flex items-center gap-2.5 pointer-events-auto">
+              <div className="flex items-center gap-8" data-drag-area>
+                <div className="flex items-center gap-2.5 pointer-events-auto" data-drag-area>
                   {!settings.hideHeaderIcon && (
                     <img src={headerIconUrl || kudLogo} alt="" className="w-7 h-7 rounded-md object-cover shadow-sm drop-shadow-md" />
                   )}
                   <h1 className="text-accent font-black text-2xl tracking-tighter shadow-black drop-shadow-md">{settings.appName}</h1>
                 </div>
-                <ul className="hidden md:flex items-center gap-6 text-base font-semibold text-gray-200 pointer-events-auto">
+                <ul className="hidden md:flex items-center gap-8 text-base font-semibold text-gray-200 pointer-events-auto" data-drag-area>
                   <li onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('home'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'home' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}>Home</li>
                   <li onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('tv'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'tv' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}>TV Shows</li>
                   <li onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('movies'); }} className={`drop-shadow-md cursor-pointer transition ${activeTab === 'movies' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}>Movies</li>
@@ -1015,20 +1027,20 @@ export default function App() {
                     <li
                       onClick={() => { setShowSearch(false); setShowHistory(false); setShowStats(false); setActiveTab('online'); }}
                       className={`drop-shadow-md cursor-pointer transition ${activeTab === 'online' && !showSearch && !showHistory && !showStats ? 'text-white' : 'hover:text-gray-300'}`}
-                      aria-label={settings.watchOnlineNav === 'icon' ? 'Watch Online' : undefined}
-                      title={settings.watchOnlineNav === 'icon' ? 'Watch Online' : undefined}
+                      aria-label={settings.watchOnlineNav === 'icon' ? 'Stream' : undefined}
+                      title={settings.watchOnlineNav === 'icon' ? 'Stream' : undefined}
                     >
                       {settings.watchOnlineNav === 'icon' ? (
                         <WatchOnlineIcon className="w-5 h-5" />
                       ) : (
-                        'Watch Online'
+                        'Stream'
                       )}
                     </li>
                   )}
                 </ul>
               </div>
             
-            <div className="pointer-events-auto flex items-center gap-6 pr-40" style={{ WebkitAppRegion: 'no-drag' } as any}>
+            <div className="pointer-events-auto flex items-center gap-6 pr-40" data-drag-area>
               <button
                 onClick={() => {
                   setShowHistory(false);
@@ -1162,10 +1174,21 @@ export default function App() {
                       transition={{ duration: 0.5 }}
                       className="max-w-2xl"
                     >
-                      <h1 className="text-4xl md:text-6xl font-bold mb-3 drop-shadow-[0_4px_10px_rgba(0,0,0,0.8)]">
-                        {featured.meta?.title || featured.name}
-                      </h1>
-                      <p className="text-base md:text-lg text-gray-200 mb-6 drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] line-clamp-3 font-medium">
+                      {featuredLogo ? (
+                        <h1 className="mb-5">
+                          <TitleLogoImage
+                            logo={featuredLogo}
+                            title={featured.meta?.title || featured.name}
+                            fit={{ area: 100, maxWidth: 24, maxHeight: 8.25 }}
+                            className="max-w-[36vw]"
+                          />
+                        </h1>
+                      ) : (
+                        <h1 className="text-4xl md:text-6xl font-bold mb-3 drop-shadow-[0_4px_10px_rgba(0,0,0,0.8)]">
+                          {featured.meta?.title || featured.name}
+                        </h1>
+                      )}
+                      <p className="max-w-[26rem] text-[0.95rem] md:text-[1.0625rem] leading-snug text-gray-200 mb-6 drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] line-clamp-3 font-medium">
                         {(featuredLocalOnly ? featured.meta?.description : (featuredTmdb?.synopsis || featured.meta?.description)) || 'A local media file from your personal collection.'}
                       </p>
                       <div className="flex gap-4">
@@ -1333,7 +1356,7 @@ export default function App() {
           watchedRevision={watchedTick}
           initialSubfolder={infoInitialSubfolder}
           onClose={closeInfo}
-          onPlay={(v) => { closeInfo(); handlePlayVideo(v); }}
+          onPlay={(v) => handlePlayVideo(v)}
           onUpdate={handleUpdateVideo}
           onReset={handleResetVideo}
           onEpisodeEnriched={handleEpisodeEnriched}

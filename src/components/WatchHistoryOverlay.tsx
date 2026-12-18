@@ -347,10 +347,7 @@ export function WatchHistoryOverlay({
                         entry={entry}
                         profileId={profileId}
                         liveFile={findFileByPath(fileIndex, entry.path)}
-                        onPlay={(v) => {
-                          onClose();
-                          onPlay(v);
-                        }}
+                        onPlay={onPlay}
                         onInfo={(v) => {
                           onClose();
                           onInfo(v);

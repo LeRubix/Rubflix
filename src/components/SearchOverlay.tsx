@@ -138,16 +138,13 @@ export function SearchOverlay({
   // Stable card callbacks so memoized cards don't all re-render on every change.
   const handlersRef = useRef({ onClose, onPlay, onInfo });
   handlersRef.current = { onClose, onPlay, onInfo };
-  const playCard = useCallback((v: LocalFile) => {
-    handlersRef.current.onClose();
-    handlersRef.current.onPlay(v);
-  }, []);
+  // Search stays open behind the player, so closing the player returns here.
+  const playCard = useCallback((v: LocalFile) => handlersRef.current.onPlay(v), []);
   const infoCard = useCallback((v: LocalFile) => handlersRef.current.onInfo(v), []);
 
   const playRandom = () => {
     if (displayedVideos.length === 0) return;
     const pick = displayedVideos[Math.floor(Math.random() * displayedVideos.length)];
-    onClose();
     onPlay(pick);
   };
 

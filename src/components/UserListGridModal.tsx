@@ -162,7 +162,6 @@ export function UserListGridModal({
   const playRandomFromList = () => {
     if (sortedListVideos.length === 0) return;
     const pick = sortedListVideos[Math.floor(Math.random() * sortedListVideos.length)];
-    onClose();
     onPlay(pick);
   };
 
@@ -307,7 +306,7 @@ export function UserListGridModal({
                   <VideoCollection
                     videos={sortedListVideos}
                     view={view}
-                    onPlay={(v) => { onClose(); onPlay(v); }}
+                    onPlay={onPlay}
                     onInfo={(v) => { onClose(); onInfo(v); }}
                     progresses={progresses}
                     activeProfileId={profileId}
@@ -364,7 +363,7 @@ export function UserListGridModal({
                       <VideoCollection
                         videos={addCandidates}
                         view={view}
-                        onPlay={(v) => { onClose(); onPlay(v); }}
+                        onPlay={onPlay}
                         onInfo={(v) => { onClose(); onInfo(v); }}
                         progresses={progresses}
                         activeProfileId={profileId}

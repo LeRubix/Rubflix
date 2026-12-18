@@ -118,3 +118,30 @@ export function WindowControls({ className = '' }: { className?: string }) {
     </div>
   );
 }
+
+/**
+ * Pointer-down handler for the library's top bar. Presses on empty parts of
+ * the bar (the bar itself, or an element marked data-drag-area) hand the
+ * drag to Windows, so snapping and Snap Layouts work; a quick second press
+ * maximizes / restores. CSS app-region drag can't do the double-click on a
+ * transparent window, which is why this exists.
+ */
+export function useTitleBarPress() {
+  const api = window.electronAPI;
+  const last = useRef<{ t: number; x: number; y: number } | null>(null);
+  return (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 || !api?.windowNativeDrag) return;
+    const target = e.target as HTMLElement;
+    if (target !== e.currentTarget && !target.hasAttribute('data-drag-area')) return;
+    e.preventDefault();
+    const prev = last.current;
+    const now = performance.now();
+    if (prev && now - prev.t < 500 && Math.abs(e.screenX - prev.x) < 6 && Math.abs(e.screenY - prev.y) < 6) {
+      last.current = null;
+      void api.windowToggleMaximize();
+      return;
+    }
+    last.current = { t: now, x: e.screenX, y: e.screenY };
+    void api.windowNativeDrag();
+  };
+}

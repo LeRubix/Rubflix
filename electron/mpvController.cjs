@@ -132,6 +132,7 @@ const OBSERVED_PROPERTIES = [
   'seeking',
   'eof-reached',
   'track-list',
+  'chapter-list',
   'aid',
   'audio-params',
   'audio-out-params',
@@ -168,6 +169,7 @@ function initialState() {
     videoReady: false,
     error: null,
     tracks: [],
+    chapters: [],
     audioId: null,
   };
 }
@@ -592,6 +594,13 @@ class MpvController {
         break;
       case 'track-list':
         if (Array.isArray(value)) s.tracks = value;
+        break;
+      case 'chapter-list':
+        s.chapters = Array.isArray(value)
+          ? value
+              .filter((c) => c && typeof c.time === 'number')
+              .map((c) => ({ title: typeof c.title === 'string' ? c.title : '', time: c.time }))
+          : [];
         break;
       case 'audio-params':
       case 'audio-out-params':

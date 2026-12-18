@@ -72,6 +72,9 @@ const DEFAULT_SETTINGS: Settings = {
   hideHeaderIcon: false,
   volumeLevelling: 'auto' as const,
   scrubPreviews: true,
+  titleLogos: true,
+  askStillWatching: true,
+  skipIntro: true,
   uiScaleVersion: 2,
 };
 
@@ -132,6 +135,9 @@ export function loadSettings(): Settings {
         volumeLevelling:
           parsed.volumeLevelling === 'always' || parsed.volumeLevelling === 'off' ? parsed.volumeLevelling : 'auto',
         scrubPreviews: parsed.scrubPreviews !== false,
+        titleLogos: parsed.titleLogos !== false,
+        askStillWatching: parsed.askStillWatching !== false,
+        skipIntro: parsed.skipIntro !== false,
       };
     }
 
@@ -149,4 +155,8 @@ export function saveSettings(settings: Settings): void {
   const json = JSON.stringify(settings);
   if (localStorage.getItem('netflix_settings') === json) return;
   localStorage.setItem('netflix_settings', json);
+  window.dispatchEvent(new Event(SETTINGS_SAVED_EVENT));
 }
+
+/** Fired after settings are saved, for code that reads them outside React props. */
+export const SETTINGS_SAVED_EVENT = 'kudflix-settings-saved';

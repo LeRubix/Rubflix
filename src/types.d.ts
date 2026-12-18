@@ -29,11 +29,17 @@ declare global {
     videoReady: boolean;
     error: string | null;
     tracks: MpvTrack[];
+    /** File chapters (some releases mark the intro). */
+    chapters?: { title: string; time: number }[];
     audioId: number | null;
   }
 
   interface PlayerSession {
     path: string;
+    /** Episode paths of this season, in order: Skip Intro compares them. */
+    introSeason?: string[];
+    /** Intro times set by hand for the show, in seconds. */
+    introOverride?: { start: number; end: number };
     title: string;
     subtitle?: string;
     thumbnail?: string | null;
@@ -188,6 +194,7 @@ declare global {
         filters?: { name: string; extensions: string[] }[];
       }) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
       onlineSubtitlesStatus?: () => Promise<OnlineSubtitlesStatus>;
+      introGet?: (target: string, season: string[]) => Promise<{ start: number; end: number } | null>;
       onlineSubtitlesSearch?: (
         lookup: OnlineSubtitleLookup,
         languages: string[],
@@ -234,6 +241,7 @@ declare global {
       onPlayerRequestExit: (callback: () => void) => () => void;
       windowMinimize: () => Promise<void>;
       windowToggleMaximize: () => Promise<boolean>;
+      windowNativeDrag?: () => Promise<boolean>;
       windowClose: () => Promise<void>;
       windowState: () => Promise<{ maximized: boolean; fullscreen: boolean }>;
       onWindowMaximized: (callback: (maximized: boolean) => void) => () => void;

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Play, Pause, RotateCcw, RotateCw, ArrowLeft } from 'lucide-react';
+import { Play, Pause, RotateCcw, RotateCw, ArrowLeft, SkipForward } from 'lucide-react';
 import { PlayerControls, type PlayerPanel } from './PlayerControls';
 import { usePlayerIdle } from '../hooks/usePlayerIdle';
 import { usePlayerKeyboard } from '../hooks/usePlayerKeyboard';
@@ -15,9 +15,10 @@ import {
   loadSubtitleStyle, saveSubtitleStyle, subtitleStyleToMpv, type SubtitleStyle,
 } from '../utils/subtitles';
 
-import { resolveOutroWindowSeconds } from '../utils/showSkip';
+import { introFromChapters, resolveOutroWindowSeconds } from '../utils/showSkip';
 import { loadSettings } from '../utils/settings';
 import { notePlayback } from '../utils/playbackTracker';
+import { noteActivity, noteAutoAdvance, notePointer, shouldAskOnStart } from '../utils/stillWatching';
 const PROGRESS_SAVE_MS = 5000;
 const VOLUME_WHEEL_STEP = 5;
 
@@ -57,6 +58,10 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
   const [openError, setOpenError] = useState<string | null>(null);
   const [flash, setFlash] = useState<Flash>(null);
   const [nextDismissed, setNextDismissed] = useState(false);
+  /** Intro found by comparing this episode's audio with the rest of its season. */
+  const [detectedIntro, setDetectedIntro] = useState<{ start: number; end: number } | null>(null);
+  /** "Are you still watching?" is showing; playback is held paused. */
+  const [asking, setAsking] = useState(false);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -69,7 +74,7 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
 
   const error = openError ?? state.error;
   const keepVisible =
-    state.pause || openPanel !== null || scrubbing || windowDragging || !state.loaded || Boolean(error);
+    state.pause || asking || openPanel !== null || scrubbing || windowDragging || !state.loaded || Boolean(error);
   const { controlsVisible, poke, hide } = usePlayerIdle(keepVisible);
 
   const cmd = useCallback((action: string, value?: unknown) => api.playerCommand(action, value), [api]);
@@ -118,12 +123,17 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
           options.subtitleId = subPref.id;
         }
 
+        const ask = Boolean(session.next || session.prev) && loadSettings().askStillWatching !== false && shouldAskOnStart(session.path);
         const result = await api.playerOpen(session.path, options);
         if (cancelled) return;
         if (!result.ok) {
           setOpenError(result.error || 'Could not start playback.');
         } else {
           loadedPathRef.current = session.path;
+          if (ask) {
+            void api.playerCommand('pause');
+            setAsking(true);
+          }
           if (result.state) setState(result.state);
         }
       } catch (err: any) {
@@ -151,6 +161,20 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
   }, [state.loaded, state.videoReady]);
 
   useEffect(() => api.onPlayerState(setState), [api]);
+
+  // Skip Intro: ask the main process to find this episode's intro (cached after the first time).
+  const skipIntroEnabled = loadSettings().skipIntro !== false;
+  useEffect(() => {
+    setDetectedIntro(null);
+    if (!skipIntroEnabled || session.introOverride || !session.introSeason?.length || !api.introGet) return;
+    let cancelled = false;
+    api.introGet(session.path, session.introSeason).then((found) => {
+      if (!cancelled) setDetectedIntro(found ?? null);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [api, session.path, session.introSeason, session.introOverride, skipIntroEnabled]);
 
   // Count real viewing time for watch history (seeks and pauses excluded).
   useEffect(() => {
@@ -220,10 +244,17 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
 
   const showFlash = (kind: NonNullable<Flash>['kind']) => setFlash({ kind, key: Date.now() });
 
+  const continueWatching = useCallback(() => {
+    noteActivity();
+    setAsking(false);
+    cmd('play');
+  }, [cmd]);
+
   const togglePause = useCallback(() => {
+    if (asking) return continueWatching();
     showFlash(stateRef.current.pause ? 'play' : 'pause');
     cmd('toggle-pause');
-  }, [cmd]);
+  }, [cmd, asking, continueWatching]);
 
   const skip = useCallback((delta: number) => {
     showFlash(delta < 0 ? 'back' : 'forward');
@@ -350,7 +381,10 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
     onSubtitlesToggle: () => setOpenPanel((p) => (p === 'tracks' ? null : 'tracks')),
     onPrev: session.prev ? playPrev : undefined,
     onNext: session.next ? playNext : undefined,
-    onActivity: poke,
+    onActivity: () => {
+      noteActivity();
+      poke();
+    },
   });
 
   // Single click toggles playback; double click toggles full screen
@@ -378,8 +412,24 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
     remaining <= outroWindow,
   );
   useEffect(() => {
-    if (state.eof && session.next && !nextDismissed) playNext();
+    if (state.eof && session.next && !nextDismissed) {
+      noteAutoAdvance();
+      playNext();
+    }
   }, [state.eof, session.next, nextDismissed, playNext]);
+
+  // Hand-set times beat chapter names, which beat audio detection.
+  const intro = skipIntroEnabled
+    ? session.introOverride ?? introFromChapters(state.chapters, state.duration) ?? detectedIntro
+    : null;
+  const showSkipIntro = Boolean(
+    intro && state.loaded && !asking && !error && state.timePos >= intro.start && state.timePos < intro.end - 2,
+  );
+  const skipIntro = () => {
+    if (!intro) return;
+    noteActivity();
+    seekTo(intro.end);
+  };
 
   const audioTracks = state.tracks.filter((t) => t.type === 'audio');
   // Subtitle files first, newest first (an imported file is added last), then the video's own tracks.
@@ -399,8 +449,15 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
   return (
     <div
       className={`fixed inset-0 overflow-hidden select-none ${controlsVisible ? '' : 'cursor-none'}`}
-      onMouseMove={poke}
-      onWheel={handleWheel}
+      onMouseMove={(e) => {
+        notePointer(e.clientX, e.clientY);
+        poke();
+      }}
+      onMouseDownCapture={noteActivity}
+      onWheel={(e) => {
+        noteActivity();
+        handleWheel(e);
+      }}
       onMouseLeave={() => { if (!keepVisible) hide(); }}
     >
       {/* Hit surface so the transparent window receives mouse input; solid black
@@ -478,6 +535,24 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
       )}
 
       <AnimatePresence>
+        {showSkipIntro && (
+          <motion.button
+            key="skip-intro"
+            type="button"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            transition={{ duration: 0.25 }}
+            onClick={skipIntro}
+            className={`absolute right-6 md:right-10 flex items-center gap-2 px-6 py-3 rounded bg-black/60 border-2 border-white/70 text-white text-lg font-bold hover:bg-white hover:text-black transition-[bottom,background-color,color] duration-300 ${controlsVisible ? 'bottom-36' : 'bottom-12'}`}
+          >
+            <SkipForward className="w-5 h-5" />
+            Skip Intro
+          </motion.button>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {showNextCard && session.next && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
@@ -502,6 +577,45 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
               <Play className="relative w-5 h-5 fill-black" />
               <span className="relative">Next Episode</span>
             </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {asking && !error && (
+          <motion.div
+            key="still-watching"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.3 }}
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/80"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="max-w-xl text-center px-8">
+              <p className="text-white text-3xl md:text-4xl font-bold mb-3">Are you still watching?</p>
+              <p className="text-white/60 text-lg mb-10 truncate">
+                {session.title}
+                {session.subtitle ? ` · ${session.subtitle}` : ''}
+              </p>
+              <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={continueWatching}
+                  className="inline-flex items-center justify-center gap-2 bg-white text-black px-8 py-3 rounded font-bold hover:bg-white/80 transition"
+                >
+                  <Play className="w-5 h-5 fill-black" /> Continue watching
+                </button>
+                <button
+                  type="button"
+                  onClick={exitPlayer}
+                  className="px-8 py-3 rounded bg-white/15 border border-white/30 text-white font-bold hover:bg-white/25 transition"
+                >
+                  Back to browse
+                </button>
+              </div>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

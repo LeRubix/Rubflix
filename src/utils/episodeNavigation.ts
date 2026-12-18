@@ -114,3 +114,42 @@ export function getAdjacentEpisodes(
 
   return { prev: null, next: null };
 }
+
+const dirOf = (p: string) => normPath(p.replace(/[\\/][^\\/]*$/, ''));
+
+/**
+ * The episodes of the same season as `video`, in order (for Skip Intro, which
+ * compares an episode with its neighbours). Same folder, and the same season
+ * number when the file names give one. Empty for films.
+ */
+export function getSeasonEpisodes(allFiles: LocalFile[], video: LocalFile | null): LocalFile[] {
+  if (!video || video.isFolder) return [];
+  const target = normPath(video.path);
+  let list: LocalFile[] | null = null;
+  for (const series of allFiles) {
+    if (!series.isFolder || !series.folderFiles?.length) continue;
+    if (series.folderFiles.some((e) => normPath(e.path) === target)) {
+      list = series.folderFiles;
+      break;
+    }
+  }
+  if (!list) {
+    const own = resolveEpisodeNumbers(video.name, video.relativePath);
+    if (!own) return [];
+    list = allFiles
+      .filter((f) => !f.isFolder && dirOf(f.path) === dirOf(video.path) && resolveEpisodeNumbers(f.name, f.relativePath))
+      .sort((a, b) => {
+        const x = resolveEpisodeNumbers(a.name, a.relativePath)!;
+        const y = resolveEpisodeNumbers(b.name, b.relativePath)!;
+        return x.season - y.season || x.episode - y.episode;
+      });
+  }
+  const dir = dirOf(video.path);
+  const season = resolveEpisodeNumbers(video.name, video.relativePath)?.season;
+  return list.filter((e) => {
+    if (dirOf(e.path) !== dir) return false;
+    if (season == null) return true;
+    const s = resolveEpisodeNumbers(e.name, e.relativePath)?.season;
+    return s == null || s === season;
+  });
+}

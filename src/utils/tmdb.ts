@@ -498,8 +498,8 @@ async function enrichWithDetails(
     const key = apiKey();
     const url =
       mediaType === 'movie'
-        ? `https://api.themoviedb.org/3/movie/${id}?api_key=${key}&language=en-US&append_to_response=credits,external_ids`
-        : `https://api.themoviedb.org/3/tv/${id}?api_key=${key}&language=en-US&append_to_response=credits,external_ids`;
+        ? `https://api.themoviedb.org/3/movie/${id}?api_key=${key}&language=en-US&append_to_response=credits,external_ids,images&include_image_language=en,null`
+        : `https://api.themoviedb.org/3/tv/${id}?api_key=${key}&language=en-US&append_to_response=credits,external_ids,images&include_image_language=en,null`;
 
     const res = await fetch(url);
     if (!res.ok) {
@@ -512,6 +512,8 @@ async function enrichWithDetails(
     }
 
     const data = await res.json();
+    // The logo comes free with the details request.
+    if (data?.images && Array.isArray(data.images.logos)) storeLogo(`${mediaType}:${id}`, pickLogo(data.images.logos));
     const enriched = parseDetailsResponse(data, base, mediaType);
     persistLookupResult(lookup, enriched);
     return enriched;
@@ -1078,4 +1080,104 @@ function getFullCache(): Record<string, TMDBResult | null> {
 
 function saveCache(cache: Record<string, TMDBResult | null>) {
   metadataStore.save(cache);
+}
+
+// --- Title logos --------------------------------------------------------------
+
+/** A title's logo artwork (transparent PNG/SVG from TMDB). */
+export interface TitleLogo {
+  url: string;
+  /** width / height */
+  aspect: number;
+}
+
+interface TmdbLogoImage {
+  file_path?: string;
+  iso_639_1?: string | null;
+  aspect_ratio?: number;
+  vote_average?: number;
+  vote_count?: number;
+  width?: number;
+}
+
+/** "movie:123" / "tv:456" -> logo, or null when TMDB has none. */
+const logoStore = storedObject<TitleLogo | null>('tmdb_logos_v1');
+const logoInflight = new Map<string, Promise<TitleLogo | null>>();
+const LOGO_CONCURRENCY = 2;
+let logoActive = 0;
+const logoQueue: (() => void)[] = [];
+
+function logoKey(r: TMDBResult | null | undefined): string | null {
+  if (!r || r.provider === 'anilist') return null;
+  if (r.movieId) return `movie:${r.movieId}`;
+  if (r.tvId) return `tv:${r.tvId}`;
+  return null;
+}
+
+/** English logo first, then a text-free one; best voted, PNG over SVG. */
+function pickLogo(logos: TmdbLogoImage[] | undefined): TitleLogo | null {
+  const usable = (logos ?? []).filter(
+    (l) => l.file_path && (l.iso_639_1 === 'en' || l.iso_639_1 == null) && (l.aspect_ratio ?? 0) > 0,
+  );
+  if (!usable.length) return null;
+  usable.sort(
+    (a, b) =>
+      Number(b.iso_639_1 === 'en') - Number(a.iso_639_1 === 'en') ||
+      Number(/\.png$/i.test(b.file_path!)) - Number(/\.png$/i.test(a.file_path!)) ||
+      (b.vote_average ?? 0) - (a.vote_average ?? 0) ||
+      (b.vote_count ?? 0) - (a.vote_count ?? 0) ||
+      (b.width ?? 0) - (a.width ?? 0),
+  );
+  const best = usable[0];
+  return { url: `https://image.tmdb.org/t/p/w500${best.file_path}`, aspect: best.aspect_ratio! };
+}
+
+function storeLogo(key: string, logo: TitleLogo | null) {
+  logoStore.save({ ...logoStore.get(), [key]: logo });
+}
+
+/** Cached logo: a logo, null (none), or undefined (not looked up yet). */
+export function getCachedLogo(r: TMDBResult | null | undefined): TitleLogo | null | undefined {
+  const key = logoKey(r);
+  if (!key) return null;
+  const known = logoStore.get();
+  return key in known ? known[key] : undefined;
+}
+
+/** Looks up a title's logo once (a couple at a time, so metadata isn't held up). */
+export function fetchTitleLogo(r: TMDBResult | null | undefined): Promise<TitleLogo | null> {
+  const key = logoKey(r);
+  if (!key) return Promise.resolve(null);
+  const cached = getCachedLogo(r);
+  if (cached !== undefined) return Promise.resolve(cached);
+  let p = logoInflight.get(key);
+  if (p) return p;
+  p = (async () => {
+    if (logoActive >= LOGO_CONCURRENCY) await new Promise<void>((resolve) => logoQueue.push(resolve));
+    logoActive++;
+    try {
+      if (!hasTmdbApiKey() || !navigator.onLine) return null;
+      await waitForRateSlot();
+      const [type, id] = key.split(':');
+      const res = await fetch(
+        `https://api.themoviedb.org/3/${type}/${id}/images?api_key=${apiKey()}&include_image_language=en,null`,
+      );
+      if (!res.ok) {
+        if (res.status === 404) storeLogo(key, null);
+        return null;
+      }
+      const data = (await res.json()) as { logos?: TmdbLogoImage[] };
+      const logo = pickLogo(data.logos);
+      storeLogo(key, logo);
+      return logo;
+    } catch {
+      return null;
+    } finally {
+      logoActive--;
+      logoQueue.shift()?.();
+      logoInflight.delete(key);
+    }
+  })();
+  logoInflight.set(key, p);
+  return p;
 }
