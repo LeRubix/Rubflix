@@ -290,8 +290,10 @@ function ProgressBar({ timePos, duration, playing, speed, onSeek, onScrubbingCha
         />
         {tooltip && (
           <div
-            className="absolute bottom-7 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-none"
-            // Keep the preview on screen near the ends of the bar.
+            // A fixed width: an absolute box near the bar's end otherwise shrinks
+            // to the space left, squashing the preview. Near the ends it stops
+            // in place instead (like YouTube) while the time keeps following.
+            className={`absolute bottom-7 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-none ${thumb ? 'w-44' : 'w-max'}`}
             style={{ left: thumb ? `clamp(5.5rem, ${tooltip.pct}%, calc(100% - 5.5rem))` : `${tooltip.pct}%` }}
           >
             {thumb && (
@@ -299,7 +301,7 @@ function ProgressBar({ timePos, duration, playing, speed, onSeek, onScrubbingCha
                 src={thumb.url}
                 alt=""
                 draggable={false}
-                className="block w-44 h-auto rounded-md border border-white/25 bg-black shadow-[0_8px_30px_rgba(0,0,0,0.7)]"
+                className="block w-44 max-w-none h-auto rounded-md border border-white/25 bg-black shadow-[0_8px_30px_rgba(0,0,0,0.7)]"
               />
             )}
             <div className="px-2 py-1 rounded bg-black/85 text-white text-sm font-semibold tabular-nums">

@@ -7,7 +7,7 @@ import {
 } from './utils/libraryLoader';
 import { scanAllFolders, diffLibrary, mergeLibrarySync, pruneRemovedPaths, isUnderAnyRoot } from './utils/librarySync';
 import { runInitialScanOnce, resetScanSession } from './utils/scanSession';
-import { Play, Info, FolderSearch, Settings as SettingsIcon, Search, Volume2, VolumeX } from 'lucide-react';
+import { Play, Info, FolderSearch, Settings as SettingsIcon, Search, Volume2, VolumeX, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ContentRow, DetailModal } from './components/NetflixUI';
@@ -52,6 +52,8 @@ import {
   prefetchTMDBCatalog,
   prefetchTMDBDetailsCatalog,
   tmdbArtwork,
+  tmdbSrcSet,
+  recheckMovieMatches,
   getCachedForVideo,
 } from './utils/tmdb';
 import { useTMDB } from './hooks/useTMDB';
@@ -521,7 +523,9 @@ export default function App() {
     const allKnown = filesRef.current.length > 0 ? filesRef.current : files;
     const { prev, next } = getAdjacentEpisodes(allKnown, video);
     const { outroSkipSeconds, intro: introOverride } = getShowSkipSettings(video);
-    const introSeason = getSeasonEpisodes(allKnown, video).map((e) => e.path);
+    // Skip Intro is for shows only: films (even with chapters named "Main Title") never get it.
+    const isShowEpisode = video.category === 'tv' || video.category === 'anime';
+    const introSeason = isShowEpisode ? getSeasonEpisodes(allKnown, video).map((e) => e.path) : [];
 
     const httpsArt = (...urls: (string | null | undefined)[]): string | undefined => {
       for (const c of urls) {
@@ -592,7 +596,8 @@ export default function App() {
       startTime,
       outroSkipSeconds: outroSkipSeconds > 0 ? outroSkipSeconds : undefined,
       introSeason: introSeason.length > 1 ? introSeason : undefined,
-      introOverride: introOverride ?? undefined,
+      introOverride: isShowEpisode ? introOverride ?? undefined : undefined,
+      isShowEpisode,
       year: year ? String(year) : undefined,
       imdbUrl,
       prev: prev
@@ -926,6 +931,12 @@ export default function App() {
       if (gen === tmdbPrefetchGenRef.current) {
         setTmdbCacheTick((t) => t + 1);
       }
+      // Once: re-match films matched before the year-either-side fix.
+      if ((await recheckMovieMatches()) > 0) {
+        setTmdbCacheTick((t) => t + 1);
+        await prefetchTMDBDetailsCatalog([...movies, ...seriesFolders], priority, Infinity);
+        setTmdbCacheTick((t) => t + 1);
+      }
     }, 1500);
 
     return () => clearTimeout(timer);
@@ -1052,6 +1063,17 @@ export default function App() {
               >
                 <Search className="w-5 h-5 text-white" />
               </button>
+              {settings.headerSyncButton && hasLibrary && (
+                <button
+                  onClick={() => { if (!librarySyncing) void scanLibrary(true); }}
+                  className="p-2 hover:bg-white/10 rounded-full transition disabled:opacity-60"
+                  aria-label={librarySyncing ? 'Syncing library' : 'Sync library'}
+                  title={librarySyncing ? 'Syncing library…' : 'Sync library'}
+                  disabled={librarySyncing}
+                >
+                  <RefreshCw className={`w-5 h-5 text-white ${librarySyncing ? 'animate-spin' : ''}`} />
+                </button>
+              )}
               <button 
                 onClick={() => setShowSettings(true)}
                 className="p-2 hover:bg-white/10 rounded-full transition"
@@ -1129,6 +1151,8 @@ export default function App() {
                       {featuredImageSrc ? (
                         <img 
                           src={featuredImageSrc} 
+                          srcSet={tmdbSrcSet(featuredImageSrc)}
+                          sizes="100vw"
                           alt={featured.meta?.title || featured.name}
                           className="w-full h-full object-cover opacity-80 animate-ken-burns scale-110"
                         />
@@ -1431,10 +1455,7 @@ export default function App() {
           appUpdateInfo={appUpdateInfo}
           onScanLibrary={() => scanLibrary(true)}
           librarySyncing={librarySyncing}
-          onSave={(newSettings) => {
-            setSettings(newSettings);
-            setShowSettings(false);
-          }}
+          onSave={setSettings}
           onClose={() => setShowSettings(false)}
         />
       )}

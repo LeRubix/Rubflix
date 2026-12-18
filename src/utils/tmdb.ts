@@ -96,9 +96,12 @@ export interface TMDBResult {
   detailsFetched?: boolean;
   /** Bumped when the details fetch gains fields, so older cache entries refetch. */
   detailsVersion?: number;
+  /** Set on search results made with the current title matcher (see recheckMovieMatches). */
+  matchVersion?: number;
 }
 
 const DETAILS_VERSION = 2;
+const MATCH_VERSION = 2;
 
 /** True when the details (credits, person ids, IMDb id) are cached and current. */
 export function hasFullDetails(r: TMDBResult | null | undefined): boolean {
@@ -708,6 +711,25 @@ function pickBestResult(results: SearchHit[], query: string, year?: string): Sea
   return best;
 }
 
+/** Exact-title film released within a year of `year`, from an unfiltered search. */
+async function searchNearYearExact(title: string, year: string): Promise<SearchHit | null> {
+  const y = Number.parseInt(year, 10);
+  if (!Number.isFinite(y)) return null;
+  await waitForRateSlot();
+  const res = await fetch(
+    `https://api.themoviedb.org/3/search/movie?api_key=${apiKey()}&query=${encodeURIComponent(title)}&language=en-US&page=1`,
+  );
+  checkTransientResponse(res);
+  if (!res.ok) return null;
+  const data = (await res.json()) as { results?: SearchHit[] };
+  const q = normalizeTitle(title);
+  const candidates = (data.results ?? []).filter((r) => {
+    const ry = Number.parseInt(getResultYear(r) ?? '', 10);
+    return normalizeTitle(r.title ?? '') === q && Number.isFinite(ry) && Math.abs(ry - y) <= 1;
+  });
+  return candidates[0] ?? null;
+}
+
 async function searchTMDB(lookup: TMDBLookupOptions): Promise<TMDBResult | null> {
   const { title, year, mediaType } = lookup;
   const encoded = encodeURIComponent(title);
@@ -721,7 +743,15 @@ async function searchTMDB(lookup: TMDBLookupOptions): Promise<TMDBResult | null>
     checkTransientResponse(movieRes);
     if (movieRes.ok) {
       const data = await movieRes.json();
-      const hit = pickBestResult(data.results ?? [], title, year);
+      let hit = pickBestResult(data.results ?? [], title, year);
+      // A file's year is often the festival year, a year before TMDB's release
+      // date (Happiness 1997 is 1998 on TMDB), so the year-filtered search can
+      // miss the film. When nothing there has the exact title, look again
+      // without the year and take an exact title from a year either side.
+      if (year && (!hit || normalizeTitle(hit.title ?? '') !== normalizeTitle(title))) {
+        const near = await searchNearYearExact(title, year);
+        if (near) hit = near;
+      }
       if (hit) return mapResult(hit, 'movie');
     }
   }
@@ -785,7 +815,48 @@ function mapResult(
     tvId: mediaType === 'tv' ? item.id : undefined,
     movieId: mediaType === 'movie' ? item.id : undefined,
     detailsFetched: false,
+    matchVersion: MATCH_VERSION,
   };
+}
+
+let matchRecheckStarted = false;
+
+/**
+ * One pass over films matched by an older matcher (before the year-either-side
+ * fix): searches each again, and swaps the match when it now finds a different
+ * film. Unchanged matches are just marked. Uses the normal rate limit, so it
+ * runs slowly in the background, once.
+ */
+export async function recheckMovieMatches(): Promise<number> {
+  if (matchRecheckStarted || !navigator.onLine || !hasTmdbApiKey()) return 0;
+  matchRecheckStarted = true;
+  const pattern = /^movie:(\d{4}):(.+)$/;
+  const todo = Object.entries(getFullCache()).filter(
+    ([k, v]) => v && v.movieId && !v.matchVersion && v.provider !== 'anilist' && pattern.test(k),
+  );
+  let changed = 0;
+  for (const [key, old] of todo) {
+    if (!navigator.onLine) break;
+    const [, year, title] = pattern.exec(key)!;
+    let fresh: TMDBResult | null = null;
+    try {
+      await waitForRateSlot();
+      fresh = await searchTMDB({ title, year, mediaType: 'movie' });
+    } catch {
+      continue;
+    }
+    const cache = getFullCache();
+    const current = cache[key];
+    if (!current || current.movieId !== old!.movieId) continue; // changed meanwhile
+    if (fresh?.movieId && fresh.movieId !== current.movieId) {
+      cache[key] = fresh;
+      changed++;
+    } else {
+      cache[key] = { ...current, matchVersion: MATCH_VERSION };
+    }
+    saveCache(cache);
+  }
+  return changed;
 }
 
 /** Background prefetch: priority items first, capped per session, deduped + rate-limited. */
@@ -1061,6 +1132,17 @@ export function tmdbArtwork(
   );
 }
 
+/**
+ * srcset for a big TMDB image (the banner): the stored URLs are 1280px wide,
+ * which looks soft on large or high-DPI screens. Lets the browser pick the
+ * full-size original there, and keep the smaller file elsewhere.
+ */
+export function tmdbSrcSet(url: string | undefined): string | undefined {
+  const m = url?.match(/^(https:\/\/image\.tmdb\.org\/t\/p\/)w\d+(\/.+)$/);
+  if (!m) return undefined;
+  return `${m[1]}w1280${m[2]} 1280w, ${m[1]}original${m[2]} 3840w`;
+}
+
 /** Average review score out of 10 ("7.8"), or null when there is none. */
 export function reviewScore(tmdb: TMDBResult | null | undefined): string | null {
   return tmdb?.rating ? tmdb.rating.toFixed(1) : null;
@@ -1132,16 +1214,28 @@ function pickLogo(logos: TmdbLogoImage[] | undefined): TitleLogo | null {
   return { url: `https://image.tmdb.org/t/p/w500${best.file_path}`, aspect: best.aspect_ratio! };
 }
 
+/**
+ * When a "no logo" answer was saved. TMDB keeps adding logos, so those answers
+ * expire and get asked again (older ones, saved before this, count as expired).
+ */
+const logoMissStore = storedObject<number>('tmdb_logo_misses_v1');
+const LOGO_MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 function storeLogo(key: string, logo: TitleLogo | null) {
   logoStore.save({ ...logoStore.get(), [key]: logo });
+  if (!logo) logoMissStore.save({ ...logoMissStore.get(), [key]: Date.now() });
 }
 
-/** Cached logo: a logo, null (none), or undefined (not looked up yet). */
+/** Cached logo: a logo, null (none), or undefined (not looked up yet, or worth asking again). */
 export function getCachedLogo(r: TMDBResult | null | undefined): TitleLogo | null | undefined {
   const key = logoKey(r);
   if (!key) return null;
   const known = logoStore.get();
-  return key in known ? known[key] : undefined;
+  if (!(key in known)) return undefined;
+  const logo = known[key];
+  if (logo) return logo;
+  const missedAt = logoMissStore.get()[key];
+  return missedAt && Date.now() - missedAt < LOGO_MISS_TTL_MS ? null : undefined;
 }
 
 /** Looks up a title's logo once (a couple at a time, so metadata isn't held up). */

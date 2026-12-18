@@ -75,6 +75,7 @@ const DEFAULT_SETTINGS: Settings = {
   titleLogos: true,
   askStillWatching: true,
   skipIntro: true,
+  headerSyncButton: false,
   uiScaleVersion: 2,
 };
 
@@ -138,6 +139,7 @@ export function loadSettings(): Settings {
         titleLogos: parsed.titleLogos !== false,
         askStillWatching: parsed.askStillWatching !== false,
         skipIntro: parsed.skipIntro !== false,
+        headerSyncButton: parsed.headerSyncButton === true,
       };
     }
 

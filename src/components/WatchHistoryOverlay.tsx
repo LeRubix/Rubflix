@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { History, Play, Info, X, Trash2, Plus, Pencil, Check, FolderX, Download } from 'lucide-react';
+import { History, Play, Info, X, Trash2, Plus, Pencil, Check, FolderX, Download, Search } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { LocalFile } from './NetflixUI';
 import { useWatchHistory } from '../hooks/useWatchHistory';
@@ -9,6 +9,35 @@ import { getWatchHistoryThumb } from '../utils/thumbnailCache';
 import { formatDurationShort } from '../utils/subtitles';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ThemedDatetimeEditor } from './ThemedDatetimeEditor';
+import { getCachedByKey, getCachedEpisodeMeta, getCachedForVideo } from '../utils/tmdb';
+import { isTmdbDisabled } from '../utils/mediaOverrides';
+import { resolveEpisodeNumbers } from '../utils/episodeParsing';
+
+/** A smaller copy of a TMDB image (history thumbnails are small). */
+const smallTmdb = (url: string | null | undefined) =>
+  url ? url.replace(/\/t\/p\/(w\d+|original)\//, '/t/p/w300/') : null;
+
+/**
+ * Artwork for a history entry from TMDB metadata Kudflix already has: the
+ * episode's still, or the film's / show's backdrop. Nothing new is stored; the
+ * images come from the same cache as the library. Null when there's none.
+ */
+function historyArtwork(entry: WatchHistoryEntry, liveFile: LocalFile | null): string | null {
+  try {
+    if (liveFile && isTmdbDisabled(liveFile)) return null;
+    const meta = liveFile ? getCachedForVideo(liveFile) : entry.metaKey ? getCachedByKey(entry.metaKey) : null;
+    if (!meta) return null;
+    if (entry.mediaType === 'episode' && meta.tvId) {
+      const name = entry.path.split(/[\\/]/).pop() ?? '';
+      const nums = resolveEpisodeNumbers(liveFile?.name ?? name, liveFile?.relativePath);
+      const still = nums ? getCachedEpisodeMeta(meta.tvId, nums.season, nums.episode)?.stillUrl : null;
+      if (still) return smallTmdb(still);
+    }
+    return smallTmdb(meta.backdrop) ?? smallTmdb(meta.poster);
+  } catch {
+    return null;
+  }
+}
 
 function normPath(p: string): string {
   return p.replace(/\//g, '\\').toLowerCase();
@@ -56,23 +85,27 @@ function formatWatchProgress(position: number, duration: number): string {
 }
 
 function HistoryThumb({ entry, liveFile }: { entry: WatchHistoryEntry; liveFile: LocalFile | null }) {
-  const [src, setSrc] = useState<string | null>(
-    liveFile?.thumbnail || liveFile?.meta?.poster || null,
-  );
+  // TMDB artwork first: the saved frame is often the film's black opening.
+  const art = useMemo(() => historyArtwork(entry, liveFile), [entry, liveFile]);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [artFailed, setArtFailed] = useState(false);
 
   useEffect(() => {
+    if (art && !artFailed) return;
     let cancelled = false;
     if (entry.thumbnailKey) {
       void getWatchHistoryThumb(entry.thumbnailKey).then((thumb) => {
-        if (!cancelled && thumb) setSrc(thumb);
+        if (!cancelled) setSaved(thumb || liveFile?.thumbnail || liveFile?.meta?.poster || null);
       });
-    } else if (liveFile?.thumbnail || liveFile?.meta?.poster) {
-      setSrc(liveFile.thumbnail || liveFile.meta?.poster || null);
+    } else {
+      setSaved(liveFile?.thumbnail || liveFile?.meta?.poster || null);
     }
     return () => {
       cancelled = true;
     };
-  }, [entry.thumbnailKey, entry.id, liveFile?.path, liveFile?.thumbnail, liveFile?.meta?.poster]);
+  }, [art, artFailed, entry.thumbnailKey, entry.id, liveFile?.path, liveFile?.thumbnail, liveFile?.meta?.poster]);
+
+  const src = art && !artFailed ? art : saved;
 
   if (!src) {
     return (
@@ -86,6 +119,8 @@ function HistoryThumb({ entry, liveFile }: { entry: WatchHistoryEntry; liveFile:
     <img
       src={src}
       alt=""
+      loading="lazy"
+      onError={() => { if (src === art) setArtFailed(true); }}
       className="w-36 md:w-44 aspect-video rounded-md object-cover bg-gray-800 shrink-0"
     />
   );
@@ -248,6 +283,8 @@ export function WatchHistoryOverlay({
   const history = useWatchHistory(profileId);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [importMode, setImportMode] = useState(false);
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState<'all' | 'movie' | 'episode'>('all');
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -263,6 +300,15 @@ export function WatchHistoryOverlay({
   }, [onClose, importMode]);
 
   const fileIndex = useMemo(() => files, [files]);
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return history.filter((e) => {
+      if (kind !== 'all' && e.mediaType !== kind) return false;
+      if (!q) return true;
+      return [e.title, e.seriesTitle, e.subtitle, e.year, e.genre].some((t) => t?.toLowerCase().includes(q));
+    });
+  }, [history, query, kind]);
 
   return (
     <AnimatePresence>
@@ -285,8 +331,37 @@ export function WatchHistoryOverlay({
                 <div className="flex items-center gap-3">
                   <History className="w-5 h-5 text-gray-400" />
                   <h2 className="text-lg font-bold text-white">Watch history</h2>
-                  <span className="text-sm text-gray-500">{history.length} entries</span>
+                  <span className="text-sm text-gray-500">
+                    {shown.length === history.length ? `${history.length} entries` : `${shown.length} of ${history.length}`}
+                  </span>
                 </div>
+                {history.length > 0 && (
+                  <div className="flex items-center gap-2 flex-1 justify-center min-w-0">
+                    <div className="relative w-full max-w-xs">
+                      <Search className="w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        placeholder="Search history"
+                        className="w-full bg-white/5 border border-white/10 rounded-md pl-9 pr-3 py-2 text-sm text-white placeholder-gray-500 outline-none focus:border-white/40 transition"
+                      />
+                    </div>
+                    <div role="radiogroup" aria-label="Show" className="flex items-stretch bg-white/5 border border-white/10 rounded-md overflow-hidden shrink-0">
+                      {([['all', 'All'], ['movie', 'Movies'], ['episode', 'Series']] as const).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="radio"
+                          aria-checked={kind === id}
+                          onClick={() => setKind(id)}
+                          className={`px-3 py-2 text-sm font-semibold transition ${kind === id ? 'bg-white text-black' : 'text-gray-300 hover:bg-white/10'}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -339,9 +414,11 @@ export function WatchHistoryOverlay({
                       <Plus className="w-4 h-4" /> Add from library
                     </button>
                   </div>
+                ) : shown.length === 0 ? (
+                  <p className="mt-10 text-center text-gray-500">No history matches{query.trim() ? ` "${query.trim()}"` : ''}.</p>
                 ) : (
                   <div className="max-w-4xl mx-auto pt-4">
-                    {history.map((entry) => (
+                    {shown.map((entry) => (
                       <HistoryRow
                         key={entry.id}
                         entry={entry}

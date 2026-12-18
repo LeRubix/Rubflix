@@ -419,7 +419,7 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
   }, [state.eof, session.next, nextDismissed, playNext]);
 
   // Hand-set times beat chapter names, which beat audio detection.
-  const intro = skipIntroEnabled
+  const intro = skipIntroEnabled && session.isShowEpisode
     ? session.introOverride ?? introFromChapters(state.chapters, state.duration) ?? detectedIntro
     : null;
   const showSkipIntro = Boolean(

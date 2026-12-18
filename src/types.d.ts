@@ -36,6 +36,8 @@ declare global {
 
   interface PlayerSession {
     path: string;
+    /** An episode of a show (Skip Intro only applies to these). */
+    isShowEpisode?: boolean;
     /** Episode paths of this season, in order: Skip Intro compares them. */
     introSeason?: string[];
     /** Intro times set by hand for the show, in seconds. */

@@ -1,4 +1,4 @@
-import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, memo } from 'react';
+import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, memo, useId } from 'react';
 import { useMediaFormat, resolutionBadge, describeResolution, hdrBadge, audioBadge, type FormatBadge } from '../utils/mediaCache';
 import { createPortal } from 'react-dom';
 import { Play, ChevronLeft, ChevronRight, X, Edit2, Save, Shuffle, FolderOpen, Eye, EyeOff, MoreVertical, BookmarkPlus, LayoutGrid, List, MonitorPlay, Volume2, Clapperboard, Users, Tags, CalendarDays, Star, ChevronDown } from 'lucide-react';
@@ -109,13 +109,29 @@ function letterboxdUrl(video: LocalFile, tmdb: { movieId?: number; year?: string
   return `https://letterboxd.com/search/films/${encodeURIComponent(q)}/`;
 }
 
-/** Letterboxd's three dots, spaced apart: overlapping made the orange one look raised. */
+/**
+ * Letterboxd's mark: three overlapping circles with the overlaps cut out
+ * (transparent, so it sits on any background).
+ */
 function LetterboxdIcon() {
+  const id = useId().replace(/:/g, '');
   return (
-    <svg width="32" height="10" viewBox="0 0 32 10" className="block" aria-hidden>
-      <circle cx="5" cy="5" r="5" fill="#FF8000" />
-      <circle cx="16" cy="5" r="5" fill="#00E054" />
-      <circle cx="27" cy="5" r="5" fill="#40BCF4" />
+    <svg width="28" height="10.3" viewBox="0 0 380 140" className="block" aria-hidden>
+      <defs>
+        <clipPath id={`${id}-o`}><circle cx="70" cy="70" r="70" /></clipPath>
+        <clipPath id={`${id}-b`}><circle cx="310" cy="70" r="70" /></clipPath>
+        <mask id={`${id}-m`} maskUnits="userSpaceOnUse" x="0" y="0" width="380" height="140">
+          <rect width="380" height="140" fill="white" />
+          {/* The lens where neighbours overlap is cut away. */}
+          <circle cx="190" cy="70" r="70" fill="black" clipPath={`url(#${id}-o)`} />
+          <circle cx="190" cy="70" r="70" fill="black" clipPath={`url(#${id}-b)`} />
+        </mask>
+      </defs>
+      <g mask={`url(#${id}-m)`}>
+        <circle cx="70" cy="70" r="70" fill="#FF8000" />
+        <circle cx="190" cy="70" r="70" fill="#00E054" />
+        <circle cx="310" cy="70" r="70" fill="#40BCF4" />
+      </g>
     </svg>
   );
 }
@@ -386,7 +402,7 @@ function ThumbnailTitle({
   return (
     <>
       <div
-        className={`absolute bottom-0 left-0 right-0 pointer-events-none ${logo ? 'h-[55%]' : 'h-14'} ${
+        className={`absolute bottom-0 left-0 right-0 pointer-events-none ${logo ? 'h-[55%]' : 'h-[50%]'} ${
           isLight ? 'bg-gradient-to-t from-white/80 via-white/30 to-transparent' : 'bg-gradient-to-t from-black/80 via-black/30 to-transparent'
         }`}
       />
@@ -396,7 +412,7 @@ function ThumbnailTitle({
         </div>
       ) : (
         <div
-          className={`absolute bottom-2 left-2 right-2 truncate font-bebas tracking-wide text-base leading-tight z-10 ${
+          className={`absolute bottom-2.5 left-2.5 right-2.5 line-clamp-2 font-bebas tracking-wide text-[1.65rem] leading-[0.95] z-10 ${
             isLight ? 'text-black' : 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]'
           } ${className}`}
         >

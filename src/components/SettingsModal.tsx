@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { ProfileImageCropModal } from './ProfileImageCropModal';
 import { useProfileImageCropFlow } from '../hooks/useProfileImageCropFlow';
 import type { AppUpdateInfo } from '../utils/appUpdate';
@@ -60,6 +60,8 @@ export interface Settings {
   askStillWatching?: boolean;
   /** Skip Intro button (intros found from chapters, audio, or set by hand). */
   skipIntro?: boolean;
+  /** Library sync button in the top bar, between Search and Settings. */
+  headerSyncButton?: boolean;
   /** 2: uiScale is relative to the larger 1.15 base (v1.5.1+). */
   uiScaleVersion?: number;
 }
@@ -169,11 +171,28 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
 
   const selectAppIcon = (variant: 'default' | 'alternate') => {
     setSettings({ ...settings, appIcon: variant });
-    void window.electronAPI?.setAppIcon?.(variant);
   };
 
+  // Changes apply as they're made (after a short pause, so sliders and colour
+  // pickers don't save on every step). Only a custom TMDB key waits for "Save key",
+  // since it's checked with TMDB first.
+  const latestRef = useRef(settings);
+  latestRef.current = settings;
+  const appliedRef = useRef(settings);
+  const applyNow = useCallback(() => {
+    const next = latestRef.current;
+    if (next === appliedRef.current) return;
+    appliedRef.current = next;
+    onSave({ ...next, appName: truncateAppName(next.appName) });
+  }, [onSave]);
+  useEffect(() => {
+    const t = setTimeout(applyNow, 200);
+    return () => clearTimeout(t);
+  }, [settings, applyNow]);
+  useEffect(() => () => applyNow(), [applyNow]);
+
   const handleClose = () => {
-    void window.electronAPI?.setAppIcon?.(currentSettings.appIcon ?? 'default');
+    applyNow();
     onClose();
   };
 
@@ -188,35 +207,28 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
     setProfiles(normalized);
   }, []);
 
-  const handleSave = async () => {
-    const customTmdbApiKey =
-      isDefaultTmdbKeyMode || !tmdbKeyInput.trim() || tmdbKeyInput === DEFAULT_TMDB_KEY_MASK
-        ? ''
-        : tmdbKeyInput.trim();
+  const tmdbKeyPending =
+    !isDefaultTmdbKeyMode &&
+    tmdbKeyInput.trim() !== '' &&
+    tmdbKeyInput !== DEFAULT_TMDB_KEY_MASK &&
+    tmdbKeyInput.trim() !== (settings.customTmdbApiKey ?? '').trim();
 
-    const next = {
-      ...settings,
-      appName: truncateAppName(settings.appName),
-      customTmdbApiKey,
-    };
-
-    if (customTmdbApiKey && navigator.onLine) {
+  const saveTmdbKey = async () => {
+    const key = tmdbKeyInput.trim();
+    if (!key) return;
+    if (navigator.onLine) {
       try {
-        const res = await fetch(
-          `https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(customTmdbApiKey)}`,
-        );
+        const res = await fetch(`https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(key)}`);
         if (res.status === 401) {
           setTmdbKeyError('Invalid API key. Check your key at themoviedb.org');
           return;
         }
       } catch {
-        // offline, allow save
+        // offline: allow it
       }
     }
-
     setTmdbKeyError(null);
-    onSave(next);
-    onClose();
+    setSettings((prev) => ({ ...prev, customTmdbApiKey: key }));
   };
 
   const handleTmdbKeyFocus = () => {
@@ -545,6 +557,12 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                     className="w-56"
                     buttonClassName={SELECT}
                     menuZIndex={450}
+                  />
+                </Row>
+                <Row title="Library sync button" description="Show a button next to Search that rescans your library folders.">
+                  <Toggle
+                    checked={settings.headerSyncButton === true}
+                    onChange={(v) => setSettings({ ...settings, headerSyncButton: v })}
                   />
                 </Row>
               </Group>
@@ -988,11 +1006,19 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                       setTmdbKeyError(null);
                       if (e.target.value.trim() && e.target.value !== DEFAULT_TMDB_KEY_MASK) setIsDefaultTmdbKeyMode(false);
                     }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void saveTmdbKey();
+                    }}
                     className={`${INPUT} w-full font-mono`}
                     placeholder="Paste your TMDB API key"
                     autoComplete="off"
                     spellCheck={false}
                   />
+                  {tmdbKeyPending && (
+                    <button type="button" onClick={() => void saveTmdbKey()} className={`${BTN_PRIMARY} self-start px-4`}>
+                      Save key
+                    </button>
+                  )}
                   {tmdbKeyError && <p className="text-xs text-red-400">{tmdbKeyError}</p>}
                 </div>
               </Group>
@@ -1065,11 +1091,9 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
 
           {/* Footer */}
           <div className="shrink-0 flex items-center justify-end gap-2 px-8 py-4 border-t border-white/10">
-            <button type="button" onClick={handleClose} className={BTN_GHOST}>
-              Cancel
-            </button>
-            <button type="button" onClick={handleSave} className={`${BTN_PRIMARY} px-6`}>
-              Save
+            <span className="mr-auto text-xs text-gray-500">Changes are saved as you make them.</span>
+            <button type="button" onClick={handleClose} className={`${BTN_PRIMARY} px-6`}>
+              Done
             </button>
           </div>
         </div>
