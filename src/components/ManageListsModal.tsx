@@ -62,14 +62,14 @@ export function ManageListsModal({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className="fixed inset-0 z-[400] bg-black/80 flex items-center justify-center p-4"
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        style={{ WebkitAppRegion: 'no-drag', zoom: 'var(--ui-zoom)' } as React.CSSProperties}
         onClick={onClose}
       >
         <motion.div
           initial={{ scale: 0.96, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           exit={{ scale: 0.96, opacity: 0 }}
-          className="bg-[#181818] w-full max-w-xl min-h-[min(520px,85vh)] max-h-[90vh] rounded-lg shadow-2xl border border-white/10 flex flex-col overflow-visible"
+          className="bg-[#181818] w-full max-w-xl min-h-[min(520px,calc(85vh/var(--ui-zoom)))] max-h-[calc(90vh/var(--ui-zoom))] rounded-lg shadow-2xl border border-white/10 flex flex-col overflow-visible"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 shrink-0 rounded-t-lg bg-[#181818]">

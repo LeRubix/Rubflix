@@ -86,6 +86,11 @@ function stripFromReleaseYear(name: string, year: string): string {
 function stripReleaseClutter(name: string, year: string): string {
   let result = stripFromReleaseYear(name, year);
 
+  // "... 1080p WEB-DL H.264-NOGRP": the group after the last hyphen. Only once release
+  // details have started, so hyphenated titles are safe.
+  const group = /-(?!(?:dl|rip|ray)$)[A-Za-z0-9]+$/i.exec(result);
+  if (group && EPISODE_TAIL_TAG.test(result.slice(0, group.index))) result = result.slice(0, group.index);
+
   // Strip dotted audio tokens before spaces split "DDP5.1" → "DDP5 1".
   result = result.replace(/\bddp\d*(?:\.\d+)?\b/gi, ' ');
 
@@ -97,7 +102,7 @@ function stripReleaseClutter(name: string, year: string): string {
     .replace(/\([^)]*\)/g, ' ')
     .replace(GROUP_SUFFIX, ' ')
     .replace(RELEASE_TAGS, ' ')
-    .replace(/\bweb\s*-?\s*dl\b/gi, ' ')
+    .replace(/\b(?:web[\s-]*(?:dl|rip)|blu[\s-]*ray)\b/gi, ' ')
     .replace(/\bddp\s*\d+(?:\s*\d+)?\b/gi, ' ')
     // Season-pack folders (Cyberpunk.Edgerunners.S02.2160p…) — not S02E03 episode codes.
     .replace(/\bS(?:(?:eason)?\s*)?\d{1,2}\b(?!\s*E\s*\d)/gi, ' ')
@@ -128,7 +133,7 @@ function stripEpisodePart(raw: string): string {
   s = s.replace(/\[[^\]]*\]/g, ' ');
   s = s.replace(GROUP_SUFFIX, ' ');
   s = s.replace(RELEASE_TAGS, ' ');
-  s = s.replace(/\bweb\s*-?\s*dl\b/gi, ' ');
+  s = s.replace(/\b(?:web[\s-]*(?:dl|rip)|blu[\s-]*ray)\b/gi, ' ');
   s = s.replace(EDITION_TAGS, ' ');
   s = s.replace(/[._-]+/g, ' ');
   s = s.replace(/\b\d\s+\d\b/g, ' ');

@@ -4,9 +4,9 @@ import { useProfileImageCropFlow } from '../hooks/useProfileImageCropFlow';
 import type { AppUpdateInfo } from '../utils/appUpdate';
 import { UpdateActionButton } from './UpdateAvailableNotice';
 import { getBundledAppVersion, resolveAppVersion } from '../utils/appVersion';
-import { X, Palette, Image as ImageIcon, MonitorPlay, ScreenShare, SlidersHorizontal, Check, User, Upload, Edit2, FolderOpen, Trash2, Plus, RefreshCw, LayoutGrid, Info, AlertTriangle } from 'lucide-react';
+import { X, Palette, Image as ImageIcon, MonitorPlay, ScreenShare, SlidersHorizontal, Check, User, Upload, Edit2, FolderOpen, Trash2, Plus, RefreshCw, ArrowUpRight, LayoutGrid, Info, AlertTriangle, Smartphone } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ColorPickerPanel, HexInput } from './ColorPicker';
+import { ColorPickerPanel, HexInput, PROFILE_COLORS, SwatchColorPicker } from './ColorPicker';
 import type { Profile } from './ProfilesScreen';
 import {
   DEFAULT_TMDB_KEY_MASK,
@@ -21,10 +21,18 @@ import {
   ThemedSelect,
   WATCHED_INDICATOR_OPTIONS,
   DETAIL_MODAL_ACTIONS_OPTIONS,
+  HERO_ORDER_OPTIONS,
   WATCH_ONLINE_NAV_OPTIONS,
   DISCORD_ACTIVITY_STYLE_OPTIONS,
 } from './ThemedSelect';
 import { ConfirmDialog } from './ConfirmDialog';
+import { networkCall } from '../hooks/useNetwork';
+import { DevicesSettings } from './DevicesSettings';
+import { BTN, BTN_GHOST, BTN_PRIMARY, Group, Row, Toggle } from './settingsParts';
+import { AvatarGrid } from './AvatarGrid';
+import { randomSmileyAvatar } from '../utils/avatarOptions';
+import type { LocalFile } from './NetflixUI';
+import { clearAllCache, clearUnusedCache, formatBytes, getCacheReport, type CacheReport } from '../utils/cacheManager';
 
 export interface Settings {
   accentColor: string;
@@ -61,6 +69,8 @@ export interface Settings {
   askStillWatching?: boolean;
   /** Skip Intro button (intros found from chapters, audio, or set by hand). */
   skipIntro?: boolean;
+  /** What the home banner shows, in which order. */
+  heroOrder?: 'random' | 'recommended' | 'newest' | 'alphabetical';
   /** Library sync button in the top bar, between Search and Settings. */
   headerSyncButton?: boolean;
   /** 2: uiScale is relative to the larger 1.15 base (v1.5.1+). */
@@ -69,9 +79,8 @@ export interface Settings {
 
 const RECENT_COLORS = ['#E50914', '#003e8f', '#bc13fe', '#555555', '#7b4cff'];
 
-const AVATAR_OPTIONS = Array.from({ length: 9 }, (_, i) => `./avatars/key${i + 1}.jpg`);
 
-export type SettingsTab = 'library' | 'appearance' | 'interface' | 'playback' | 'profiles' | 'advanced' | 'about';
+export type SettingsTab = 'library' | 'appearance' | 'interface' | 'playback' | 'profiles' | 'devices' | 'advanced' | 'about';
 
 const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
   { id: 'library', label: 'Library', icon: FolderOpen },
@@ -79,6 +88,7 @@ const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] 
   { id: 'interface', label: 'Interface', icon: LayoutGrid },
   { id: 'playback', label: 'Playback', icon: MonitorPlay },
   { id: 'profiles', label: 'Profiles', icon: User },
+  { id: 'devices', label: 'Devices', icon: Smartphone },
   { id: 'advanced', label: 'Advanced', icon: SlidersHorizontal },
   { id: 'about', label: 'About', icon: Info },
 ];
@@ -86,7 +96,7 @@ const SETTINGS_TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] 
 const REPO_URL = 'https://github.com/LeRubix/Rubflix';
 const ORIGINAL_REPO_URL = 'https://github.com/NekoIsUnavailable/Kudflix';
 
-export function SettingsModal({ onClose, onSave, currentSettings, activeProfileId: _activeProfileId, initialTab = 'library', onScanLibrary, librarySyncing = false, appUpdateInfo = null }: { 
+export function SettingsModal({ onClose, onSave, currentSettings, activeProfileId: _activeProfileId, initialTab = 'library', onScanLibrary, librarySyncing = false, appUpdateInfo = null, onCheckForUpdates, libraryFiles = [], onSyncNow }: { 
   onClose: () => void, 
   onSave: (settings: Settings) => void,
   currentSettings: Settings,
@@ -95,7 +105,17 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
   onScanLibrary?: () => void | Promise<void>,
   librarySyncing?: boolean,
   appUpdateInfo?: AppUpdateInfo | null,
+  onCheckForUpdates?: () => Promise<AppUpdateInfo>,
+  libraryFiles?: LocalFile[],
+  onSyncNow?: (peerId: string) => Promise<void>,
 }) {
+  const [updateCheck, setUpdateCheck] = useState<'idle' | 'checking' | 'failed'>('idle');
+  const runUpdateCheck = async () => {
+    if (!onCheckForUpdates || updateCheck === 'checking') return;
+    setUpdateCheck('checking');
+    const info = await onCheckForUpdates().catch(() => null);
+    setUpdateCheck(!info || info.status === 'unknown' ? 'failed' : 'idle');
+  };
   const [settings, setSettings] = useState<Settings>({
     ...currentSettings,
     appName: truncateAppName(currentSettings.appName ?? DEFAULT_APP_NAME),
@@ -198,14 +218,19 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
   };
 
   useEffect(() => {
-    const saved = localStorage.getItem('netflix_profiles');
-    if (!saved) return;
-    const parsed = JSON.parse(saved) as Profile[];
-    const { profiles: normalized, changed } = normalizeStoredProfiles(parsed);
-    if (changed) {
-      localStorage.setItem('netflix_profiles', JSON.stringify(normalized));
-    }
-    setProfiles(normalized);
+    const load = () => {
+      const saved = localStorage.getItem('netflix_profiles');
+      if (!saved) return;
+      const parsed = JSON.parse(saved) as Profile[];
+      const { profiles: normalized, changed } = normalizeStoredProfiles(parsed);
+      if (changed) {
+        localStorage.setItem('netflix_profiles', JSON.stringify(normalized));
+      }
+      setProfiles(normalized);
+    };
+    load();
+    window.addEventListener('kudflix-profiles-changed', load); // one arrived from another PC
+    return () => window.removeEventListener('kudflix-profiles-changed', load);
   }, []);
 
   const tmdbKeyPending =
@@ -409,6 +434,8 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
               transition={{ duration: 0.18, ease: 'easeOut' }}
               className="space-y-7"
             >
+          {activeTab === 'devices' && <DevicesSettings onSyncNow={onSyncNow} />}
+
           {activeTab === 'appearance' && (
             <>
               <Group title="Branding">
@@ -545,6 +572,7 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                     step={0.05}
                     format={(v) => `${Math.round(v * 100)}%`}
                     onChange={(v) => setSettings({ ...settings, uiScale: v })}
+                    applyOnRelease
                   />
                 </Row>
               </Group>
@@ -564,6 +592,19 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                   <Toggle
                     checked={settings.headerSyncButton === true}
                     onChange={(v) => setSettings({ ...settings, headerSyncButton: v })}
+                  />
+                </Row>
+              </Group>
+
+              <Group title="Banner">
+                <Row title="Order" description="Which titles the large banner shows first.">
+                  <ThemedSelect
+                    value={settings.heroOrder ?? 'random'}
+                    onChange={(v) => setSettings({ ...settings, heroOrder: v })}
+                    options={HERO_ORDER_OPTIONS}
+                    className="w-56"
+                    buttonClassName={SELECT}
+                    menuZIndex={450}
                   />
                 </Row>
               </Group>
@@ -803,24 +844,22 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
             editingProfile && showAvatarGrid ? (
               <Group title={`Choose an avatar for ${editingProfile.name}`}>
                 <div className="p-4">
-                  <div className="grid grid-cols-5 gap-3 mb-4">
-                    {AVATAR_OPTIONS.map((avatar, i) => (
-                      <button
-                        key={avatar}
-                        type="button"
-                        onClick={() => {
-                          const updated = { ...editingProfile, avatar };
-                          setEditingProfile(updated);
-                          const newProfiles = profiles.map((p) => (p.id === updated.id ? updated : p));
-                          setProfiles(newProfiles);
-                          localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
-                          setShowAvatarGrid(false);
-                        }}
-                        className={`aspect-square rounded-md overflow-hidden border-2 transition hover:scale-105 ${editingProfile.avatar === avatar ? 'border-white' : 'border-transparent hover:border-white/40'}`}
-                      >
-                        <img src={avatar} alt={`Avatar ${i + 1}`} className="w-full h-full object-cover" />
-                      </button>
-                    ))}
+                  <div className="mb-4">
+                    <AvatarGrid
+                      value={editingProfile.avatar}
+                      onPick={(avatar) => {
+                        const updated = { ...editingProfile, avatar };
+                        setEditingProfile(updated);
+                        const newProfiles = profiles.map((p) => (p.id === updated.id ? updated : p));
+                        setProfiles(newProfiles);
+                        localStorage.setItem('netflix_profiles', JSON.stringify(newProfiles));
+                        setShowAvatarGrid(false);
+                      }}
+                      gridClassName="grid grid-cols-5 gap-3"
+                      itemClassName={(selected) =>
+                        `aspect-square rounded-md overflow-hidden border-2 transition hover:scale-105 ${selected ? 'border-white' : 'border-transparent hover:border-white/40'}`
+                      }
+                    />
                   </div>
                   <div className="flex gap-2">
                     <button type="button" onClick={handleCustomAvatarUpload} className={BTN}>
@@ -855,15 +894,14 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                         className={`${INPUT} w-full`}
                         aria-label="Profile name"
                       />
-                      <label className="flex items-center gap-2 text-sm text-gray-400">
-                        Colour
-                        <input
-                          type="color"
+                      <div className="flex flex-col gap-2">
+                        <span className="text-sm text-gray-400">Profile colour</span>
+                        <SwatchColorPicker
                           value={editingProfile.color}
-                          onChange={(e) => setEditingProfile({ ...editingProfile, color: e.target.value })}
-                          className="w-6 h-6 rounded cursor-pointer border-none bg-transparent"
+                          onChange={(color) => setEditingProfile({ ...editingProfile, color })}
+                          offsetClass="ring-offset-[#1c1c1c]"
                         />
-                      </label>
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -932,8 +970,8 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                         setEditingProfile({
                           id: Date.now().toString(),
                           name: 'New Profile',
-                          color: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
-                          avatar: `./avatars/key${Math.floor(Math.random() * 9) + 1}.jpg`,
+                          color: PROFILE_COLORS[Math.floor(Math.random() * PROFILE_COLORS.length)],
+                          avatar: randomSmileyAvatar(),
                         })
                       }
                       className={BTN_GHOST}
@@ -1024,6 +1062,8 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                 </div>
               </Group>
 
+              <CacheGroup libraryFiles={libraryFiles} />
+
               <Group title="Danger zone">
                 <Row title="Reset all app data" description="Erases settings, profiles, history, lists and library data.">
                   <button
@@ -1044,11 +1084,15 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                 <Row
                   title={`${settings.appName} ${appVersion}`}
                   description={
-                    appUpdateInfo?.status === 'update' && appUpdateInfo.latestVersion
-                      ? `Version ${appUpdateInfo.latestVersion} is available.`
-                      : appUpdateInfo?.status === 'current'
-                        ? "You're up to date."
-                        : undefined
+                    updateCheck === 'checking'
+                      ? 'Checking for updates…'
+                      : updateCheck === 'failed'
+                        ? "Couldn't check for updates. Check your connection."
+                        : appUpdateInfo?.status === 'update' && appUpdateInfo.latestVersion
+                          ? `Version ${appUpdateInfo.latestVersion} is available.`
+                          : appUpdateInfo?.status === 'current'
+                            ? "You're up to date."
+                            : undefined
                   }
                 >
                   {appUpdateInfo?.status === 'update' && appUpdateInfo.latestVersion ? (
@@ -1058,9 +1102,22 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                       className={`${BTN_PRIMARY} disabled:opacity-60`}
                     />
                   ) : (
-                    <a href={REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
-                      Release notes
-                    </a>
+                    <div className="flex items-center gap-2">
+                      {onCheckForUpdates && (
+                        <button
+                          type="button"
+                          onClick={() => void runUpdateCheck()}
+                          disabled={updateCheck === 'checking'}
+                          className={`${BTN} disabled:opacity-60`}
+                        >
+                          <RefreshCw className={`w-4 h-4 ${updateCheck === 'checking' ? 'animate-spin' : ''}`} />
+                          Check for updates
+                        </button>
+                      )}
+                      <a href={REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
+                        Release notes
+                      </a>
+                    </div>
                   )}
                 </Row>
               </Group>
@@ -1070,17 +1127,13 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
                   title="Active fork"
                   description="Rubflix by LeRubix · active development"
                 >
-                  <a href={REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
-                    GitHub
-                  </a>
+                  <GitHubLink href={REPO_URL} label="Rubflix on GitHub" />
                 </Row>
                 <Row
                   title="Original project"
                   description="Kudflix by NekoIsUnavailable · the app this is built on"
                 >
-                  <a href={ORIGINAL_REPO_URL} target="_blank" rel="noreferrer" className={BTN_GHOST}>
-                    GitHub
-                  </a>
+                  <GitHubLink href={ORIGINAL_REPO_URL} label="Kudflix on GitHub" />
                 </Row>
                 <div className="px-4 py-3.5 text-sm text-gray-400">
                   Playback powered by{' '}
@@ -1094,7 +1147,6 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
 
           {/* Footer */}
           <div className="shrink-0 flex items-center justify-end gap-2 px-8 py-4 border-t border-white/10">
-            <span className="mr-auto text-xs text-gray-500">Changes are saved as you make them.</span>
             <button type="button" onClick={handleClose} className={`${BTN_PRIMARY} px-6`}>
               Done
             </button>
@@ -1106,15 +1158,18 @@ export function SettingsModal({ onClose, onSave, currentSettings, activeProfileI
       open={showResetDataConfirm}
       onClose={() => setShowResetDataConfirm(false)}
       onConfirm={() => {
-        localStorage.clear();
-        window.location.reload();
+        // Paired PCs would otherwise sync everything straight back.
+        void networkCall('forgetAll').catch(() => {}).then(() => {
+          localStorage.clear();
+          window.location.reload();
+        });
       }}
       title="Reset all app data?"
       confirmLabel="Reset everything"
       danger
       zIndex={500}
     >
-      All settings, profiles, library data, and lists will be erased. The app will reload.
+      All settings, profiles, library data, and lists will be erased, and paired devices removed. The app will reload.
     </ConfirmDialog>
     </>
   );
@@ -1259,51 +1314,129 @@ function OpenSubtitlesGroup() {
 const INPUT =
   'bg-black/40 border border-white/15 rounded px-3 py-1.5 text-sm text-white outline-none focus:border-white/60 transition';
 const SELECT = 'px-3 py-1.5 bg-black/40 border-white/15 text-sm w-full';
-const BTN =
-  'inline-flex items-center gap-2 rounded px-3 py-1.5 text-sm font-semibold text-white bg-white/10 hover:bg-white/20 disabled:opacity-50 transition';
-const BTN_GHOST =
-  'inline-flex items-center gap-2 rounded px-3 py-1.5 text-sm font-semibold text-gray-300 hover:text-white hover:bg-white/10 transition';
-const BTN_PRIMARY =
-  'inline-flex items-center justify-center gap-2 rounded px-4 py-1.5 text-sm font-bold text-black bg-white hover:bg-white/85 transition';
-
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
+function GitHubLink({ href, label }: { href: string; label: string }) {
   return (
-    <section>
-      <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">{title}</h4>
-      <div className="rounded-md bg-white/[0.03] border border-white/[0.08] divide-y divide-white/[0.08]">{children}</div>
-    </section>
+    <a href={href} target="_blank" rel="noreferrer" aria-label={label} title={label} className={`${BTN_GHOST} gap-1 px-2`}>
+      <svg viewBox="0 0 16 16" className="w-5 h-5" fill="currentColor" aria-hidden>
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+      </svg>
+      <ArrowUpRight className="w-3.5 h-3.5" />
+    </a>
   );
 }
 
-function Row({ title, description, disabled = false, children }: { title: string; description?: string; disabled?: boolean; children?: React.ReactNode }) {
-  return (
-    <div className={`flex items-center justify-between gap-6 px-4 py-3.5 ${disabled ? 'opacity-40 pointer-events-none' : ''}`} aria-disabled={disabled || undefined}>
-      <div className="min-w-0">
-        <p className="text-sm text-white">{title}</p>
-        {description && <p className="text-xs text-gray-400 mt-0.5 leading-snug text-pretty [overflow-wrap:anywhere]">{description}</p>}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
+function CacheGroup({ libraryFiles }: { libraryFiles: LocalFile[] }) {
+  const [report, setReport] = useState<CacheReport | null>(null);
+  const [busy, setBusy] = useState<'unused' | 'all' | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [freed, setFreed] = useState<number | null>(null);
 
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
+  const refresh = useCallback(async () => {
+    const r = await getCacheReport();
+    setReport(r);
+    return r;
+  }, []);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const clearUnused = async () => {
+    setBusy('unused');
+    const before = report?.total ?? 0;
+    try {
+      await clearUnusedCache(libraryFiles);
+      // Let batched writes land before measuring again.
+      await new Promise((r) => setTimeout(r, 700));
+      const after = await refresh();
+      setFreed(Math.max(0, before - after.total));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className={`relative w-10 h-[22px] rounded-full transition-colors ${checked ? 'bg-accent' : 'bg-white/20'}`}
-    >
-      <span className={`absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[18px]' : ''}`} />
-    </button>
+    <>
+      <Group title="Cache">
+        <Row
+          title={report ? `Using ${formatBytes(report.total)}` : 'Measuring…'}
+          description={
+            freed != null
+              ? freed > 0
+                ? `Freed ${formatBytes(freed)}.`
+                : 'Nothing unused to clear.'
+              : 'Data Kudflix saves to load faster. Clearing it is safe: it is rebuilt as needed. Clear unused removes data for files no longer in your library, except titles in your watch history, and refreshes downloaded artwork at a smaller size.'
+          }
+        >
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={busy !== null || libraryFiles.length === 0}
+              onClick={() => void clearUnused()}
+              className={`${BTN} disabled:opacity-50`}
+              title={libraryFiles.length === 0 ? 'Load your library first' : 'Removes cached data for files no longer in your library'}
+            >
+              {busy === 'unused' ? 'Clearing…' : 'Clear unused'}
+            </button>
+            <button type="button" disabled={busy !== null} onClick={() => setConfirmAll(true)} className={`${BTN_GHOST} disabled:opacity-50`}>
+              {busy === 'all' ? 'Clearing…' : 'Clear all'}
+            </button>
+          </div>
+        </Row>
+        {report?.items.map((item) => (
+          <Row key={item.label} title={item.label} description={item.note}>
+            <span className="text-sm text-gray-300 tabular-nums">{formatBytes(item.bytes)}</span>
+          </Row>
+        ))}
+      </Group>
+      <ConfirmDialog
+        open={confirmAll}
+        onClose={() => setConfirmAll(false)}
+        onConfirm={() => {
+          setConfirmAll(false);
+          setBusy('all');
+          void clearAllCache();
+        }}
+        title="Clear all cache?"
+        confirmLabel="Clear cache"
+        zIndex={500}
+      >
+        Kudflix will reload, then download artwork and details and make thumbnails again, which takes a while for a
+        large library. Settings, profiles, history and lists are kept.
+      </ConfirmDialog>
+    </>
   );
 }
 
 function Slider({
-  value, min, max, step, format, onChange,
-}: { value: number; min: number; max: number; step: number; format: (v: number) => string; onChange: (v: number) => void }) {
+  value, min, max, step, format, onChange, applyOnRelease = false,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  format: (v: number) => string;
+  onChange: (v: number) => void;
+  /** For values that resize the slider itself: applying mid-drag would move it under the pointer. */
+  applyOnRelease?: boolean;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const dragged = useRef<number | null>(null);
+  const shown = draft ?? value;
+  const startDrag = () => {
+    if (!applyOnRelease) return;
+    dragged.current = value;
+    setDraft(value);
+    const end = () => {
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      const v = dragged.current;
+      dragged.current = null;
+      setDraft(null);
+      if (v != null && v !== value) onChange(v);
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  };
   return (
     <div className="flex items-center gap-3 w-56">
       <input
@@ -1311,11 +1444,17 @@ function Slider({
         min={min}
         max={max}
         step={step}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
+        value={shown}
+        onPointerDown={startDrag}
+        onChange={(e) => {
+          const v = parseFloat(e.target.value);
+          if (dragged.current == null) return onChange(v);
+          dragged.current = v;
+          setDraft(v);
+        }}
         className="flex-1 accent-accent"
       />
-      <span className="w-11 text-right text-sm text-gray-300 tabular-nums">{format(value)}</span>
+      <span className="w-11 text-right text-sm text-gray-300 tabular-nums">{format(shown)}</span>
     </div>
   );
 }

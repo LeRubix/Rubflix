@@ -1,11 +1,10 @@
-import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, memo, useId } from 'react';
+import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, memo } from 'react';
 import { useMediaFormat, resolutionBadge, describeResolution, hdrBadge, audioBadge, type FormatBadge } from '../utils/mediaCache';
 import { createPortal } from 'react-dom';
-import { Play, ChevronLeft, ChevronRight, X, Edit2, Save, Shuffle, FolderOpen, Eye, EyeOff, MoreVertical, BookmarkPlus, LayoutGrid, List, MonitorPlay, Volume2, Clapperboard, Users, Tags, CalendarDays, Star, ChevronDown } from 'lucide-react';
+import { Play, ChevronLeft, ChevronRight, X, Edit2, Shuffle, FolderOpen, Check, Eye, EyeOff, MoreVertical, BookmarkPlus, LayoutGrid, List, MonitorPlay, Volume2, Clapperboard, Users, Tags, CalendarDays, Star, ChevronDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   formatTmdbGenres,
-  fetchPersonImdbId,
   getCachedEpisodeMeta,
   onTmdbEpisodeRetry,
   resolveEpisodeNumbers,
@@ -14,6 +13,7 @@ import {
   scheduleTmdbRetries,
   tmdbArtwork,
   reviewScore,
+  cardArtwork,
   type TMDBResult,
   type TMDBEpisodeMeta,
 } from '../utils/tmdb';
@@ -22,13 +22,19 @@ import { useTMDB } from '../hooks/useTMDB';
 import { useTMDBDetails } from '../hooks/useTMDBDetails';
 import { useTitleLogo, type ResolvedLogo } from '../hooks/useTitleLogo';
 import { TitleLogoImage } from './TitleLogo';
-import { getMediaOverride, isTmdbDisabled, type MediaOverride } from '../utils/mediaOverrides';
-import { formatTimeField, parseSkipSecondsField, parseTimeField } from '../utils/showSkip';
+import { getEditedField, getMediaOverride, isTmdbDisabled, type MediaOverride } from '../utils/mediaOverrides';
+import type { CustomArt } from '../utils/artwork';
+import type { CatalogFilters } from '../utils/catalogFilters';
+import type { PersonRole } from '../utils/personLinks';
+import { videoSrc } from '../utils/networkLibrary';
+import { PersonMenu } from './PersonMenu';
+import { EditMediaDialog } from './EditMediaDialog';
 import { useImageBrightness } from '../hooks/useImageBrightness';
 import { EpisodeRow } from './EpisodeRow';
 import { WatchedEyeIndicator } from './WatchedEyeIndicator';
+import { LetterboxdIcon } from './BrandIcons';
 import type { Settings } from './SettingsModal';
-import { cardProgress, resolvePlayTarget } from '../utils/grouping';
+import { cardProgress, getItemGenres, resolvePlayTarget } from '../utils/grouping';
 import { formatDurationShort } from '../utils/subtitles';
 import {
   isWatched,
@@ -40,7 +46,7 @@ import {
   setSeriesWatched,
   setEpisodesWatched,
 } from '../utils/watched';
-import { UserListsMenu, VideoCardListButton } from './UserListsMenu';
+import { PortalPopover, useCloseOnLeave, UserListsMenu, VideoCardListButton } from './UserListsMenu';
 import { UserListGridModal } from './UserListGridModal';
 import { listKindForVideo } from '../utils/userLists';
 import { ThemedSelect, GRID_FILTER_OPTIONS } from './ThemedSelect';
@@ -49,7 +55,7 @@ import { useRecommendationExplanation, useRecommendationVersion, type Recommenda
 import { ConfirmDialog } from './ConfirmDialog';
 import { sortVideos, getItemSize, formatFileSize, type SortField, type SortState } from '../utils/sorting';
 
-const GRID_SORT_FIELDS: SortField[] = ['title', 'recommended', 'year', 'added', 'length', 'size'];
+const GRID_SORT_FIELDS: SortField[] = ['title', 'recommended', 'score', 'year', 'added', 'length', 'size'];
 
 import { recordWatchHistoryFromMark } from '../utils/watchHistory';
 
@@ -67,12 +73,17 @@ export interface LocalFile {
   size?: number;
   localPoster?: string | null;
   localFanart?: string | null;
+  /** Images set by hand in the edit dialog. */
+  art?: CustomArt;
   localNfoContent?: string | null;
   folderName?: string;
   isFolder?: boolean;
   folderFiles?: LocalFile[];
   resumeEpisode?: LocalFile;
   tmdbDisabled?: boolean;
+  /** For a file on another PC: where it plays from, and that PC's name. */
+  streamUrl?: string;
+  pcName?: string;
 }
 
 function getDisplayTitle(video: LocalFile) {
@@ -90,11 +101,12 @@ export function getVideoWatched(
 
 function getExplorerPath(video: LocalFile): string | null {
   if (video.isFolder && video.folderFiles?.length) {
-    const epPath = video.folderFiles[0].path;
+    const epPath = video.folderFiles.find((ep) => !ep.streamUrl)?.path;
+    if (!epPath) return null;
     const sep = Math.max(epPath.lastIndexOf('\\'), epPath.lastIndexOf('/'));
     return sep >= 0 ? epPath.slice(0, sep) : epPath;
   }
-  if (video.path.startsWith('folder://')) return null;
+  if (video.streamUrl || video.path.startsWith('folder://')) return null;
   return video.path;
 }
 
@@ -109,68 +121,55 @@ function letterboxdUrl(video: LocalFile, tmdb: { movieId?: number; year?: string
   return `https://letterboxd.com/search/films/${encodeURIComponent(q)}/`;
 }
 
-/**
- * Letterboxd's mark: three overlapping circles with the overlaps cut out
- * (transparent, so it sits on any background).
- */
-function LetterboxdIcon() {
-  const id = useId().replace(/:/g, '');
-  return (
-    <svg width="28" height="10.3" viewBox="0 0 380 140" className="block" aria-hidden>
-      <defs>
-        <clipPath id={`${id}-o`}><circle cx="70" cy="70" r="70" /></clipPath>
-        <clipPath id={`${id}-b`}><circle cx="310" cy="70" r="70" /></clipPath>
-      </defs>
-      <circle cx="70" cy="70" r="70" fill="#FF8000" />
-      <circle cx="190" cy="70" r="70" fill="#00E054" />
-      <circle cx="310" cy="70" r="70" fill="#40BCF4" />
-      {/* Where neighbours overlap, the lens is white. */}
-      <circle cx="190" cy="70" r="70" fill="#FFFFFF" clipPath={`url(#${id}-o)`} />
-      <circle cx="190" cy="70" r="70" fill="#FFFFFF" clipPath={`url(#${id}-b)`} />
-    </svg>
-  );
-}
-
-/** IMDb page when TMDB knows it, else the TMDB page, else an IMDb name search. */
-async function openPersonPage(name: string, personId?: number) {
-  let url: string;
-  if (personId) {
-    const imdbId = await fetchPersonImdbId(personId);
-    url = imdbId ? `https://www.imdb.com/name/${imdbId}/` : `https://www.themoviedb.org/person/${personId}`;
-  } else {
-    url = `https://www.imdb.com/find/?s=nm&q=${encodeURIComponent(name)}`;
-  }
-  window.open(url, '_blank', 'noreferrer');
-}
-
-function PersonLink({ name, personId }: { name: string; personId?: number }) {
-  return (
-    <button
-      type="button"
-      title={`Open ${name} on IMDb`}
-      onClick={() => void openPersonPage(name, personId)}
-      className="text-gray-300 hover:text-white hover:underline underline-offset-2 text-left"
-    >
-      {name}
-    </button>
-  );
-}
-
-/** Comma-separated PersonLinks; ids line up with names when TMDB gave them. */
-function PeopleList({ names, ids }: { names: string[]; ids?: number[] }) {
+/** Comma-separated names with their menu; ids line up with names when TMDB gave them. */
+function PeopleList({ names, ids, role, onSearch }: { names: string[]; ids?: number[]; role: PersonRole; onSearch?: SearchFor }) {
   return (
     <span className="text-gray-300">
       {names.map((name, i) => (
-        <span key={`${name}-${i}`}>
+        <Fragment key={`${name}-${i}`}>
           {i > 0 && ', '}
-          <PersonLink name={name} personId={ids?.length === names.length ? ids[i] : undefined} />
-        </span>
+          <PersonMenu
+            name={name}
+            personId={ids?.length === names.length ? ids[i] : undefined}
+            role={role}
+            onSearch={onSearch && ((director) => onSearch({ director }))}
+          />
+        </Fragment>
       ))}
     </span>
   );
 }
 
-/** Average review score as "7.8/10", with its source on hover. */
+const FILTER_LINK = 'text-gray-300 hover:text-white hover:underline underline-offset-2';
+
+/** Play triangle for round buttons, nudged so it looks centred in the circle. */
+function PlayGlyph({ className }: { className: string }) {
+  return (
+    <svg viewBox="2.2 0 24 24" className={className} aria-hidden>
+      <path d="M8.5 5.2v13.6a1 1 0 0 0 1.52.85l10.5-6.8a1 1 0 0 0 0-1.7l-10.5-6.8A1 1 0 0 0 8.5 5.2z" fill="black" />
+    </svg>
+  );
+}
+
+/** File location cut down to its last folder and name; click for all of it. */
+function FilePath({ path }: { path: string }) {
+  const [open, setOpen] = useState(false);
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  const short = parts.length > 2 ? `…\\${parts.slice(-2).join('\\')}` : path;
+  return (
+    <button
+      type="button"
+      onClick={() => setOpen(!open)}
+      aria-expanded={open}
+      title={open ? 'Show less' : 'Show full path'}
+      className="flex items-start gap-1.5 flex-1 min-w-0 py-1 text-left font-mono text-xs text-gray-300 hover:text-white transition"
+    >
+      <span className={`flex-1 min-w-0 ${open ? 'break-all select-text' : 'truncate'}`}>{open ? path : short}</span>
+      <ChevronDown className={`w-3.5 h-3.5 mt-px shrink-0 text-gray-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+    </button>
+  );
+}
+
 /** Inline facts (year, runtime, rating...) separated by dots; empty entries are skipped. */
 function MetaList({ items }: { items: React.ReactNode[] }) {
   const shown = items.filter((item) => item !== false && item !== null && item !== undefined && item !== '' && item !== 0);
@@ -259,14 +258,25 @@ function MatchBreakdown({ why }: { why: RecommendationExplanation }) {
 }
 
 /** "87% match": opens a short breakdown of why the title is recommended. */
-function MatchBadge({ why }: { why: RecommendationExplanation }) {
-  const [open, setOpen] = useState(false);
+function MatchBadge({ why, onOpenChange }: {
+  why: RecommendationExplanation;
+  /** Set by hover cards, which stay open with the breakdown and close it on leaving. */
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpenState] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    onOpenChange?.(next);
+  };
+  const leaveHandlers = useCloseOnLeave(!!onOpenChange && open, () => setOpen(false));
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (!ref.current?.contains(t) && !popoverRef.current?.contains(t)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -283,10 +293,13 @@ function MatchBadge({ why }: { why: RecommendationExplanation }) {
   }, [open]);
 
   return (
-    <span ref={ref} className="relative">
+    <span ref={ref} {...leaveHandlers}>
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(!open);
+        }}
         aria-expanded={open}
         title="Why it's recommended"
         className="flex items-center gap-1 text-green-400 hover:text-green-300 font-semibold transition"
@@ -296,15 +309,16 @@ function MatchBadge({ why }: { why: RecommendationExplanation }) {
       </button>
       <AnimatePresence>
         {open && (
-          <motion.div
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.14 }}
-            className="absolute left-0 top-full mt-2 z-30"
-          >
-            <MatchBreakdown why={why} />
-          </motion.div>
+          <PortalPopover anchorRef={ref} popoverRef={popoverRef} placement="below" width={320}>
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14 }}
+            >
+              <MatchBreakdown why={why} />
+            </motion.div>
+          </PortalPopover>
         )}
       </AnimatePresence>
     </span>
@@ -482,6 +496,7 @@ export function GridViewModal({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className="fixed inset-0 z-[500] bg-[#141414] flex flex-col pt-24"
+        style={{ zoom: 'var(--ui-zoom)' }}
         onClick={onClose}
       >
         <motion.div
@@ -546,36 +561,8 @@ export function GridViewModal({
   );
 }
 
-function EditToggle({
-  checked,
-  onChange,
-  title,
-  description,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  title: string;
-  description?: string;
-}) {
-  return (
-    <div
-      className="flex items-start gap-2.5 bg-gray-800/30 p-3 rounded-lg border border-gray-800 cursor-pointer hover:bg-gray-800/50 transition h-full"
-      onClick={() => onChange(!checked)}
-    >
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="w-4 h-4 mt-0.5 accent-accent flex-shrink-0"
-        onClick={(e) => e.stopPropagation()}
-      />
-      <div className="flex-grow min-w-0">
-        <span className="text-sm font-semibold text-white block leading-snug">{title}</span>
-        {description && <span className="text-xs text-gray-500 block mt-0.5 leading-snug">{description}</span>}
-      </div>
-    </div>
-  );
-}
+/** Opens the library search with these filters set. */
+export type SearchFor = (filters: Partial<CatalogFilters>) => void;
 
 // --- Detail Modal ---
 export function DetailModal({
@@ -585,6 +572,7 @@ export function DetailModal({
   onUpdate,
   onReset,
   onEpisodeEnriched,
+  onSearch,
   progresses = {},
   activeProfileId,
   onWatchedChange,
@@ -598,6 +586,7 @@ export function DetailModal({
   onPlay: (v: LocalFile) => void;
   onUpdate?: (path: string, override: MediaOverride) => void;
   onReset?: (path: string) => void;
+  onSearch?: SearchFor;
   onEpisodeEnriched?: (enriched: LocalFile[]) => void;
   progresses?: Record<string, number>;
   activeProfileId?: string | null;
@@ -613,53 +602,17 @@ export function DetailModal({
   const modalLogo = useTitleLogo(video, tmdb);
   const recommendation = useRecommendationExplanation(video);
   const [isEditing, setIsEditing] = useState(false);
-  const currentOverride = getMediaOverride(video.path);
-  const [editForm, setEditForm] = useState({
-    title: video.meta?.title || video.name,
-    description: video.meta?.description || '',
-    genre: video.meta?.genre || '',
-    year: video.meta?.year || '',
-    provider: currentOverride?.provider ?? (video.category === 'anime' ? ('anilist' as const) : ('tmdb' as const)),
-    tmdbId: currentOverride?.tmdbId ?? '',
-    anilistId: currentOverride?.anilistId ?? '',
-    disableTmdb: currentOverride?.disableTmdb ?? false,
-    useSeriesThumbnailForEpisodes: currentOverride?.useSeriesThumbnailForEpisodes ?? false,
-    outroSkipSeconds:
-      currentOverride?.outroSkipSeconds != null
-        ? String(currentOverride.outroSkipSeconds)
-        : '',
-    introStart: formatTimeField(currentOverride?.introStartSeconds),
-    introEnd: formatTimeField(currentOverride?.introEndSeconds),
-  });
-  const [editError, setEditError] = useState<string | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [heroOverflowOpen, setHeroOverflowOpen] = useState(false);
   const [heroListsOpen, setHeroListsOpen] = useState(false);
   const heroOverflowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const ov = getMediaOverride(video.path);
-    setEditForm({
-      title: video.meta?.title || video.name,
-      description: video.meta?.description || '',
-      genre: video.meta?.genre || '',
-      year: video.meta?.year || '',
-      provider: ov?.provider ?? (video.category === 'anime' ? 'anilist' : 'tmdb'),
-      tmdbId: ov?.tmdbId ?? '',
-      anilistId: ov?.anilistId ?? '',
-      disableTmdb: ov?.disableTmdb ?? false,
-      useSeriesThumbnailForEpisodes: ov?.useSeriesThumbnailForEpisodes ?? false,
-      outroSkipSeconds:
-        ov?.outroSkipSeconds != null ? String(ov.outroSkipSeconds) : '',
-      introStart: formatTimeField(ov?.introStartSeconds),
-      introEnd: formatTimeField(ov?.introEndSeconds),
-    });
-    setEditError(null);
     setIsEditing(false);
     setShowResetConfirm(false);
     setHeroOverflowOpen(false);
     setHeroListsOpen(false);
-  }, [video.path, video.category, video.meta?.title, video.meta?.description, video.meta?.genre, video.meta?.year, video.name, video.tmdbDisabled]);
+  }, [video.path]);
 
   useEffect(() => {
     if (!heroOverflowOpen) return;
@@ -671,53 +624,6 @@ export function DetailModal({
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [heroOverflowOpen]);
-
-  const handleSaveEdits = () => {
-    const trimmedTmdbId = editForm.tmdbId.trim();
-    if (trimmedTmdbId && !/^\d+$/.test(trimmedTmdbId)) {
-      setEditError('TMDB ID must be a number.');
-      return;
-    }
-    const trimmedAniListId = editForm.anilistId.trim();
-    if (trimmedAniListId && !/^\d+$/.test(trimmedAniListId)) {
-      setEditError('AniList ID must be a number.');
-      return;
-    }
-    setEditError(null);
-    const outroParsed = video.isFolder ? parseSkipSecondsField(editForm.outroSkipSeconds) : undefined;
-    if (video.isFolder && editForm.outroSkipSeconds.trim() && outroParsed === undefined) {
-      setEditError('Outro skip must be a non-negative number of seconds.');
-      return;
-    }
-    const introStart = video.isFolder ? parseTimeField(editForm.introStart) : undefined;
-    const introEnd = video.isFolder ? parseTimeField(editForm.introEnd) : undefined;
-    if (video.isFolder && (editForm.introStart.trim() || editForm.introEnd.trim())) {
-      if (introStart === undefined || introEnd === undefined || Number.isNaN(introStart) || Number.isNaN(introEnd)) {
-        setEditError('Set both intro times, like 0:45 and 1:30, or leave both empty.');
-        return;
-      }
-      if (introEnd <= introStart) {
-        setEditError('The intro has to end after it starts.');
-        return;
-      }
-    }
-
-    const override: MediaOverride = {
-      title: editForm.title.trim() || undefined,
-      description: editForm.description.trim() || undefined,
-      genre: editForm.genre.trim() || undefined,
-      year: editForm.year.trim() || undefined,
-      provider: editForm.provider,
-      tmdbId: trimmedTmdbId,
-      anilistId: trimmedAniListId,
-      disableTmdb: editForm.disableTmdb,
-      useSeriesThumbnailForEpisodes: video.isFolder ? editForm.useSeriesThumbnailForEpisodes : undefined,
-      outroSkipSeconds: video.isFolder ? outroParsed : undefined,
-      ...(video.isFolder ? { introStartSeconds: introStart, introEndSeconds: introEnd } : {}),
-    };
-    onUpdate?.(video.path, override);
-    setIsEditing(false);
-  };
 
   void watchedRevision;
   const movieWatched = !video.isFolder && isWatched(video, progresses, activeProfileId);
@@ -807,6 +713,7 @@ export function DetailModal({
   const seriesWatched = Boolean(
     video.isFolder && activeProfileId && isSeriesWatched(video, progresses, activeProfileId),
   );
+  const titleWatched = video.isFolder ? seriesWatched : movieWatched;
   const seasonWatched = Boolean(
     video.isFolder && activeProfileId && isSeasonWatched(episodesToRender, progresses, activeProfileId),
   );
@@ -818,6 +725,7 @@ export function DetailModal({
     return unwatched ?? episodesToRender[0] ?? video.folderFiles[0];
   })();
   const episodeCount = video.folderFiles?.length ?? 0;
+  const genres = getItemGenres(video);
   const heroArtwork = useLocalOnly ? tmdbArtwork(null, video) : tmdbArtwork(tmdb, video);
   const totalRuntime = video.folderFiles?.reduce((sum, ep) => sum + (ep.duration ?? 0), 0) ?? 0;
   const [episodeMetaMap, setEpisodeMetaMap] = useState<Record<string, TMDBEpisodeMeta | null>>({});
@@ -827,7 +735,7 @@ export function DetailModal({
     if (!video.isFolder || episodesToRender.length === 0 || !onEpisodeEnriched) return;
 
     const needsEnrich = episodesToRender.filter(
-      (ep) => !ep.thumbnail || !(ep.duration && ep.duration > 0),
+      (ep) => !ep.streamUrl && (!ep.thumbnail || !(ep.duration && ep.duration > 0)),
     );
     if (needsEnrich.length === 0) return;
 
@@ -962,8 +870,9 @@ export function DetailModal({
                 {detailModalActionsMode === 'icons' && onUpdate && (
                   <button
                     type="button"
-                    onClick={() => setIsEditing(!isEditing)}
-                    aria-label={isEditing ? 'Cancel edit' : 'Edit metadata'}
+                    onClick={() => setIsEditing(true)}
+                    aria-label="Edit"
+                    title="Edit"
                     className="flex items-center justify-center w-10 h-10 rounded bg-gray-600/80 text-white hover:bg-gray-500/80 transition"
                   >
                     <Edit2 className="w-5 h-5" />
@@ -1008,13 +917,13 @@ export function DetailModal({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setIsEditing(!isEditing);
+                                  setIsEditing(true);
                                   setHeroOverflowOpen(false);
                                 }}
                                 className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm font-semibold text-white hover:bg-white/10 transition"
                               >
                                 <Edit2 className="w-4 h-4 shrink-0" />
-                                {isEditing ? 'Cancel edit' : 'Edit metadata'}
+                                Edit
                               </button>
                             )}
                             {activeProfileId && (
@@ -1059,6 +968,17 @@ export function DetailModal({
                     !useLocalOnly && reviewScore(tmdb) && <ReviewScore tmdb={tmdb} />,
                   ]}
                 />
+                {activeProfileId && (
+                  <button
+                    type="button"
+                    onClick={() => (video.isFolder ? toggleSeriesWatched(!titleWatched) : toggleMovieWatched(!titleWatched))}
+                    title={titleWatched ? 'Mark as unwatched' : undefined}
+                    className="ml-auto flex items-center gap-1.5 text-gray-400 hover:text-white transition"
+                  >
+                    {titleWatched ? <Check className="w-4 h-4" strokeWidth={2.5} /> : <Eye className="w-4 h-4" />}
+                    {titleWatched ? 'Watched' : 'Mark as watched'}
+                  </button>
+                )}
                 {!video.isFolder && (
                   <a
                     href={letterboxdUrl(video, useLocalOnly ? null : tmdb)}
@@ -1066,236 +986,45 @@ export function DetailModal({
                     rel="noreferrer"
                     title="Open in Letterboxd"
                     aria-label="Open in Letterboxd"
-                    className="ml-auto flex items-center rounded-full border border-gray-600 px-2 py-1.5 opacity-80 hover:opacity-100 hover:border-gray-400 transition"
+                    className={`${activeProfileId ? '' : 'ml-auto '}flex items-center rounded-full border border-gray-600 px-2 py-1.5 opacity-80 hover:opacity-100 hover:border-gray-400 transition`}
                   >
                     <LetterboxdIcon />
                   </a>
                 )}
               </div>
               <PlaybackBadges path={video.isFolder ? video.folderFiles?.[0]?.path : video.path} />
-              {isEditing ? (
-                <div className="space-y-4 mb-8">
-                  <div>
-                    <label className="text-xs font-semibold text-gray-500 block mb-1">Title</label>
-                    <input
-                      type="text"
-                      value={editForm.title}
-                      onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
-                      className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-gray-500 block mb-1">Description</label>
-                    <textarea
-                      value={editForm.description}
-                      onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
-                      rows={4}
-                      className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition resize-none"
-                    />
-                  </div>
-                  <div className="flex gap-4">
-                    <div className="flex-1">
-                      <label className="text-xs font-semibold text-gray-500 block mb-1">Genre</label>
-                      <input
-                        type="text"
-                        value={editForm.genre}
-                        onChange={(e) => setEditForm({ ...editForm, genre: e.target.value })}
-                        placeholder="e.g. Action, Drama"
-                        className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                      />
-                    </div>
-                    <div className="w-28">
-                      <label className="text-xs font-semibold text-gray-500 block mb-1">Year</label>
-                      <input
-                        type="text"
-                        value={editForm.year}
-                        onChange={(e) => setEditForm({ ...editForm, year: e.target.value })}
-                        placeholder="1985"
-                        className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-gray-500 block mb-1">Metadata Provider</label>
-                    <div className="flex gap-2 mb-3">
-                      <button
-                        type="button"
-                        onClick={() => setEditForm({ ...editForm, provider: 'tmdb' })}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                          editForm.provider !== 'anilist' ? 'bg-white text-black' : 'bg-zinc-800 text-gray-400 hover:text-white'
-                        }`}
-                      >
-                        TMDB
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditForm({ ...editForm, provider: 'anilist' })}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                          editForm.provider === 'anilist' ? 'bg-white text-black' : 'bg-zinc-800 text-gray-400 hover:text-white'
-                        }`}
-                      >
-                        AniList (Anime)
-                      </button>
-                    </div>
-
-                    {editForm.provider === 'anilist' ? (
-                      <div>
-                        <label className="text-xs font-semibold text-gray-500 block mb-1">AniList ID</label>
-                        <input
-                          type="text"
-                          value={editForm.anilistId}
-                          onChange={(e) => setEditForm({ ...editForm, anilistId: e.target.value })}
-                          placeholder="e.g. 21355 from anilist.co"
-                          className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                        />
-                        <p className="text-xs text-gray-500 mt-1">
-                          Optional. Find the anime ID on{' '}
-                          <a href="https://anilist.co" className="text-gray-400 hover:text-white underline" target="_blank" rel="noreferrer">anilist.co</a>.
-                        </p>
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="text-xs font-semibold text-gray-500 block mb-1">TMDB ID</label>
-                        <input
-                          type="text"
-                          value={editForm.tmdbId}
-                          onChange={(e) => setEditForm({ ...editForm, tmdbId: e.target.value })}
-                          placeholder={video.isFolder ? 'TV show ID from themoviedb.org' : 'Movie ID from themoviedb.org'}
-                          className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                        />
-                        <p className="text-xs text-gray-500 mt-1">
-                          Optional. When set, metadata is fetched by ID instead of title search. Find it on{' '}
-                          <a href="https://www.themoviedb.org" className="text-gray-400 hover:text-white underline" target="_blank" rel="noreferrer">themoviedb.org</a>.
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                  {video.isFolder && (
-                    <div>
-                      <label className="text-xs font-semibold text-gray-500 block mb-1">Outro skip (seconds)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={editForm.outroSkipSeconds}
-                        onChange={(e) => setEditForm({ ...editForm, outroSkipSeconds: e.target.value })}
-                        placeholder="e.g. 60"
-                        className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                      />
-                      <p className="text-xs text-gray-500 mt-1">
-                        Next Episode appears this many seconds before the end (default 20 if empty).
-                      </p>
-                    </div>
-                  )}
-                  {video.isFolder && (
-                    <div>
-                      <label className="text-xs font-semibold text-gray-500 block mb-1">Intro (every episode)</label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={editForm.introStart}
-                          onChange={(e) => setEditForm({ ...editForm, introStart: e.target.value })}
-                          placeholder="Starts, e.g. 0:45"
-                          className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                        />
-                        <span className="text-gray-500">to</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={editForm.introEnd}
-                          onChange={(e) => setEditForm({ ...editForm, introEnd: e.target.value })}
-                          placeholder="Ends, e.g. 1:30"
-                          className="w-full bg-black/50 border border-gray-600 rounded-lg px-4 py-2 text-white outline-none focus:border-white transition"
-                        />
-                      </div>
-                      <p className="text-xs text-gray-500 mt-1">
-                        Only if Skip Intro gets this show wrong. Leave empty to detect it automatically.
-                      </p>
-                    </div>
-                  )}
-                  {editError && <p className="text-xs text-red-400">{editError}</p>}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <EditToggle
-                      checked={editForm.disableTmdb}
-                      onChange={(checked) => setEditForm({ ...editForm, disableTmdb: checked })}
-                      title="Use local info only"
-                      description="Disable TMDB metadata lookup for this title"
-                    />
-                    {video.isFolder && (
-                      <EditToggle
-                        checked={editForm.useSeriesThumbnailForEpisodes}
-                        onChange={(checked) => setEditForm({ ...editForm, useSeriesThumbnailForEpisodes: checked })}
-                        title="Use series thumbnail for all episodes"
-                      />
-                    )}
-                    {!video.isFolder && activeProfileId && (
-                      <EditToggle
-                        checked={movieWatched}
-                        onChange={toggleMovieWatched}
-                        title="Mark as watched"
-                      />
-                    )}
-                    {video.isFolder && activeProfileId && (
-                      <EditToggle
-                        checked={seriesWatched}
-                        onChange={toggleSeriesWatched}
-                        title="Mark entire show as watched"
-                      />
-                    )}
-                    {video.isFolder && activeProfileId && subfolderNames.length > 1 && (
-                      <EditToggle
-                        checked={seasonWatched}
-                        onChange={toggleSeasonWatched}
-                        title="Mark season as watched"
-                        description={selectedSubfolder}
-                      />
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleSaveEdits}
-                      className="flex items-center gap-2 bg-accent text-white px-6 py-2 rounded font-bold hover:opacity-90 transition"
-                    >
-                      <Save className="w-4 h-4" /> Save Changes
-                    </button>
-                    {onReset && (
-                      <button
-                        type="button"
-                        onClick={() => setShowResetConfirm(true)}
-                        className="text-sm text-red-400 hover:text-red-300 font-semibold transition"
-                      >
-                        Reset to default
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <p className="text-gray-200 leading-relaxed text-base mb-8">
-                  {(useLocalOnly ? video.meta?.description : (tmdb?.synopsis || video.meta?.description)) || 'No description available for this local file. This file was automatically indexed from your local folders.'}
-                </p>
-              )}
+              <p className="text-gray-200 leading-relaxed text-base mb-8">
+                {getEditedField(video.path, 'description') || (useLocalOnly ? video.meta?.description : (tmdb?.synopsis || video.meta?.description)) || 'No description available for this local file. This file was automatically indexed from your local folders.'}
+              </p>
 
               {video.isFolder && subfolderNames.length > 0 && (
                 <div className="mt-8 border-t border-gray-800 pt-8">
                   <div className="flex justify-between items-center mb-6 gap-3 flex-wrap">
                     <h3 className="text-2xl font-bold text-white">Episodes</h3>
                     <div className="flex items-center gap-3 flex-wrap">
-                      {!isEditing && (
+                      {activeProfileId && subfolderNames.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => setHideWatchedEpisodes((h) => !h)}
-                          className={`flex items-center gap-2 px-4 py-2 rounded font-semibold text-sm transition border ${
-                            hideWatchedEpisodes
-                              ? 'bg-accent/20 border-accent text-white'
-                              : 'bg-[#242424] border-gray-600 text-gray-300 hover:border-gray-500'
-                          }`}
+                          onClick={() => toggleSeasonWatched(!seasonWatched)}
+                          aria-pressed={seasonWatched}
+                          className="flex items-center gap-2 px-3 py-2 rounded font-semibold text-sm text-gray-400 hover:text-white hover:bg-white/10 transition"
                         >
-                          {hideWatchedEpisodes ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          {hideWatchedEpisodes ? 'Show all' : 'Hide watched'}
+                          {seasonWatched ? <Check className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {seasonWatched ? 'Season watched' : 'Mark season watched'}
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setHideWatchedEpisodes((h) => !h)}
+                        className={`flex items-center gap-2 px-4 py-2 rounded font-semibold text-sm transition border ${
+                          hideWatchedEpisodes
+                            ? 'bg-accent/20 border-accent text-white'
+                            : 'bg-[#242424] border-gray-600 text-gray-300 hover:border-gray-500'
+                        }`}
+                      >
+                        {hideWatchedEpisodes ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        {hideWatchedEpisodes ? 'Show all' : 'Hide watched'}
+                      </button>
                       {subfolderNames.length > 1 && (
                         <ThemedSelect
                           value={selectedSubfolder}
@@ -1331,8 +1060,7 @@ export function DetailModal({
                           }
                           watched={isWatched(ep, progresses, activeProfileId)}
                           watchedIndicatorMode={watchedIndicatorMode}
-                          editMode={isEditing}
-                          onToggleWatched={toggleEpisodeWatched}
+                          onToggleWatched={activeProfileId ? toggleEpisodeWatched : undefined}
                           onPlay={onPlay}
                         />
                       ))}
@@ -1342,38 +1070,50 @@ export function DetailModal({
             </div>
             
             <div className="w-full md:w-1/3 text-sm text-gray-400 space-y-6">
-              {(formatTmdbGenres(useLocalOnly ? null : tmdb, video.meta?.genre) ||
-                (video.isFolder ? 'Series' : 'Local Media')) && (
-                <div>
-                  <span className="text-gray-500 block mb-1">Genres:</span>
-                  <span className="text-gray-300">
-                    {formatTmdbGenres(useLocalOnly ? null : tmdb, video.meta?.genre) ||
-                      (video.isFolder ? 'Series' : 'Local Media')}
-                  </span>
-                </div>
-              )}
+              <div>
+                <span className="text-gray-500 block mb-1">Genres:</span>
+                {genres.length > 0 ? (
+                  genres.map((g, i) => (
+                    <Fragment key={g}>
+                      {i > 0 && ' · '}
+                      <button type="button" className={FILTER_LINK} title={`More ${g}`} onClick={() => onSearch?.({ genres: [g] })}>
+                        {g}
+                      </button>
+                    </Fragment>
+                  ))
+                ) : (
+                  <span className="text-gray-300">{video.isFolder ? 'Series' : 'Local Media'}</span>
+                )}
+              </div>
               {!useLocalOnly && !video.isFolder && tmdb?.director && (
                 <div>
                   <span className="text-gray-500 block mb-1">Director:</span>
-                  <PeopleList names={[tmdb.director]} ids={tmdb.directorId ? [tmdb.directorId] : undefined} />
+                  <PeopleList names={[tmdb.director]} ids={tmdb.directorId ? [tmdb.directorId] : undefined} role="director" onSearch={onSearch} />
                 </div>
               )}
               {!useLocalOnly && video.isFolder && tmdb?.creators && tmdb.creators.length > 0 && (
                 <div>
                   <span className="text-gray-500 block mb-1">Created by:</span>
-                  <PeopleList names={tmdb.creators} ids={tmdb.creatorIds} />
+                  <PeopleList names={tmdb.creators} ids={tmdb.creatorIds} role="creator" onSearch={onSearch} />
                 </div>
               )}
               {!useLocalOnly && tmdb?.cast && tmdb.cast.length > 0 && (
                 <div>
                   <span className="text-gray-500 block mb-1">Cast:</span>
-                  <PeopleList names={tmdb.cast} ids={tmdb.castIds} />
+                  <PeopleList names={tmdb.cast} ids={tmdb.castIds} role="actor" onSearch={onSearch} />
                 </div>
               )}
               {(video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
                 <div>
                   <span className="text-gray-500 block mb-1">Year:</span>
-                  <span className="text-gray-300">{video.meta?.year || tmdb?.year}</span>
+                  <button
+                    type="button"
+                    className={FILTER_LINK}
+                    title={`More from ${video.meta?.year || tmdb?.year}`}
+                    onClick={() => onSearch?.({ customYear: String(video.meta?.year || tmdb?.year) })}
+                  >
+                    {video.meta?.year || tmdb?.year}
+                  </button>
                 </div>
               )}
               {!useLocalOnly && video.isFolder && tmdb?.seasons != null && tmdb.seasons > 0 && (
@@ -1403,9 +1143,11 @@ export function DetailModal({
               <div>
                 <span className="text-gray-500 block mb-1">File Path:</span>
                 <div className="flex items-start gap-2 bg-black/20 p-2 rounded">
-                  <div className="text-gray-300 break-all font-mono text-xs flex-1 min-w-0">
-                    {getExplorerPath(video) ?? video.path}
-                  </div>
+                  {getExplorerPath(video) ? (
+                    <FilePath path={getExplorerPath(video)!} />
+                  ) : (
+                    <span className="text-sm text-gray-300">On {video.pcName ?? video.folderFiles?.[0]?.pcName ?? 'another PC'}</span>
+                  )}
                   {getExplorerPath(video) && (
                     <button
                       type="button"
@@ -1429,7 +1171,18 @@ export function DetailModal({
           </div>
         </motion.div>
       </motion.div>
+      {isEditing && onUpdate && (
+        <EditMediaDialog
+          key="edit"
+          video={video}
+          tmdb={tmdb}
+          onSave={(override) => onUpdate(video.path, override)}
+          onReset={onReset && (() => setShowResetConfirm(true))}
+          onClose={() => setIsEditing(false)}
+        />
+      )}
       <ConfirmDialog
+        key="reset"
         open={showResetConfirm}
         onClose={() => setShowResetConfirm(false)}
         onConfirm={() => {
@@ -1437,12 +1190,12 @@ export function DetailModal({
           setIsEditing(false);
           setShowResetConfirm(false);
         }}
-        title="Reset metadata?"
+        title="Reset this title?"
         confirmLabel="Reset"
         danger
         zIndex={700}
       >
-        Reset this title to its default metadata? Manual edits and TMDB overrides will be removed.
+        This removes your edits, custom images and chosen match.
       </ConfirmDialog>
     </AnimatePresence>
   );
@@ -1471,7 +1224,8 @@ function VideoCardImpl({
   activeProfileId?: string | null;
 }) {
   const [isHovered, setIsHovered] = useState(false);
-  const [listPickerOpen, setListPickerOpen] = useState(false);
+  /** The lists menu or the match breakdown. */
+  const [popoverOpen, setPopoverOpen] = useState(false);
   // The library stays mounted under the player: stop this card's hover preview video.
   useEffect(() => {
     const stop = () => setIsHovered(false);
@@ -1485,7 +1239,7 @@ function VideoCardImpl({
 
   const isGrid = variant === 'grid';
   const allowHover = !isGrid || enableHoverExpansion;
-  const cardImageSrc = useLocalOnly ? tmdbArtwork(null, video) : tmdbArtwork(tmdb, video);
+  const cardImageSrc = cardArtwork(useLocalOnly ? tmdbArtwork(null, video) : tmdbArtwork(tmdb, video));
   const titleLogo = useTitleLogo(video, tmdb);
   const cardLogo = cardImageSrc ? titleLogo : null;
 
@@ -1493,7 +1247,7 @@ function VideoCardImpl({
   const useStaticPreview = video.isFolder && !video.resumeEpisode;
   const jawletPreviewSrc =
     useStaticPreview
-      ? ((!useLocalOnly && tmdb?.backdrop) || video.thumbnail || cardImageSrc || undefined)
+      ? (cardImageSrc || undefined)
       : cardImageSrc;
 
   const handleMouseEnter = () => {
@@ -1505,20 +1259,20 @@ function VideoCardImpl({
 
   const handleMouseLeave = () => {
     if (!allowHover) return;
-    if (listPickerOpen) return;
+    if (popoverOpen) return;
     if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
     setIsHovered(false);
   };
 
-  // List popover is portaled; leaving the card for the menu skips mouseLeave collapse until close.
+  // Popovers are portaled; leaving the card for the menu skips mouseLeave collapse until close.
   useLayoutEffect(() => {
-    if (listPickerOpen) return;
+    if (popoverOpen) return;
     requestAnimationFrame(() => {
       if (!cardRef.current?.matches(':hover')) setIsHovered(false);
     });
-  }, [listPickerOpen]);
+  }, [popoverOpen]);
 
-  const folderTotalRuntime = video.folderFiles?.reduce((sum, ep) => sum + (ep.duration ?? 0), 0) ?? 0;
+  const recommendation = useRecommendationExplanation(isHovered ? video : null);
 
   return (
     <div 
@@ -1571,7 +1325,7 @@ function VideoCardImpl({
             // The open card hangs over the next row's title; the title wins there
             // (as when the card was clipped), so "Explore all" still works.
             onMouseMove={(e) => {
-              if (isGrid || listPickerOpen) return;
+              if (isGrid || popoverOpen) return;
               for (const bar of document.querySelectorAll('[data-row-title]')) {
                 const r = bar.getBoundingClientRect();
                 if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
@@ -1589,9 +1343,9 @@ function VideoCardImpl({
           >
             <div className="w-full aspect-video relative cursor-pointer" onClick={(e) => { e.stopPropagation(); onPlay(video.isFolder ? video : playTarget); }}>
               {useStaticPreview ? (
-                (!useLocalOnly && tmdb?.backdrop) || video.thumbnail ? (
+                cardImageSrc ? (
                   <img
-                    src={(!useLocalOnly && tmdb?.backdrop) || video.thumbnail || ''}
+                    src={cardImageSrc}
                     alt=""
                     className="w-full h-full object-cover"
                   />
@@ -1602,7 +1356,7 @@ function VideoCardImpl({
                 )
               ) : (
                 <video
-                  src={`file:///${playTarget.path.replace(/\\/g, '/')}`}
+                  src={videoSrc(playTarget)}
                   autoPlay
                   muted
                   loop
@@ -1630,15 +1384,12 @@ function VideoCardImpl({
               <div className="flex justify-between items-center">
                 <div className="flex gap-2">
                   <button onClick={(e) => { e.stopPropagation(); onPlay(video.isFolder ? video : playTarget); }} className="w-8 h-8 bg-white rounded-full flex items-center justify-center hover:bg-gray-200 transition">
-                    {/* Centroid of the triangle sits at the circle's centre (lucide's Play is drawn off-centre). */}
-                    <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden>
-                      <path d="M8.5 5.2v13.6a1 1 0 0 0 1.52.85l10.5-6.8a1 1 0 0 0 0-1.7l-10.5-6.8A1 1 0 0 0 8.5 5.2z" fill="black" />
-                    </svg>
+                    <PlayGlyph className="w-4 h-4" />
                   </button>
                   <VideoCardListButton
                     video={video}
                     activeProfileId={activeProfileId}
-                    onOpenChange={setListPickerOpen}
+                    onOpenChange={setPopoverOpen}
                   />
                 </div>
                 <button onClick={(e) => { e.stopPropagation(); onInfo(video); }} className="w-8 h-8 bg-transparent border-2 border-gray-500 rounded-full flex items-center justify-center hover:border-white transition text-white">
@@ -1646,28 +1397,33 @@ function VideoCardImpl({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-gray-400 font-semibold flex-wrap">
-                <MetaList
-                  items={[
-                    (video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
-                      <span>{video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined)}</span>
-                    ),
-                    video.isFolder && video.folderFiles && video.folderFiles.length > 0 && (
-                      <span>{video.folderFiles.length} {video.folderFiles.length === 1 ? 'Episode' : 'Episodes'}</span>
-                    ),
-                    video.isFolder && folderTotalRuntime > 0 && <span>{formatDurationShort(folderTotalRuntime)}</span>,
-                    !video.isFolder && video.duration != null && video.duration > 0 && (
-                      <span>{formatDurationShort(video.duration)}</span>
-                    ),
-                    !useLocalOnly && reviewScore(tmdb) && <ReviewScore tmdb={tmdb} />,
-                  ]}
-                />
-              </div>
-              <div className="text-xs text-white font-bold line-clamp-2">
-                {getDisplayTitle(video)}
+              <div>
+                <div className="text-sm leading-snug text-white font-bold line-clamp-2">{getDisplayTitle(video)}</div>
+                <div className="mt-1 flex items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-400 font-semibold flex-wrap">
+                  <MetaList
+                    items={[
+                      recommendation && <MatchBadge why={recommendation} onOpenChange={setPopoverOpen} />,
+                      (video.meta?.year || (!useLocalOnly && tmdb?.year)) && (
+                        <span>{video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined)}</span>
+                      ),
+                      video.isFolder && video.folderFiles && video.folderFiles.length > 0 && (
+                        <span>{video.folderFiles.length} {video.folderFiles.length === 1 ? 'Ep' : 'Eps'}</span>
+                      ),
+                      !video.isFolder && video.duration != null && video.duration > 0 && (
+                        <span>{formatDurationShort(video.duration)}</span>
+                      ),
+                      !useLocalOnly && reviewScore(tmdb) && (
+                        <span className="inline-flex items-center gap-1" title="Average user rating out of 10">
+                          <Star className="w-3 h-3 fill-current" aria-hidden />
+                          {reviewScore(tmdb)}
+                        </span>
+                      ),
+                    ]}
+                  />
+                </div>
               </div>
               {(video.meta?.genre || (!useLocalOnly && tmdb?.synopsis) || video.meta?.description) && (
-                <div className="text-xs text-gray-400 line-clamp-3">
+                <div className="text-xs text-gray-400 line-clamp-2">
                   {(useLocalOnly ? video.meta?.description : (tmdb?.synopsis || video.meta?.description)) || video.meta?.genre}
                 </div>
               )}
@@ -1749,7 +1505,7 @@ const VideoListRow = memo(function VideoListRow({
 }) {
   const useLocalOnly = isTmdbDisabled(video);
   const tmdb = useTMDB(video);
-  const image = useLocalOnly ? tmdbArtwork(null, video) : tmdbArtwork(tmdb, video);
+  const image = cardArtwork(useLocalOnly ? tmdbArtwork(null, video) : tmdbArtwork(tmdb, video));
   const year = video.meta?.year || (!useLocalOnly ? tmdb?.year : undefined);
   const episodes = video.isFolder ? video.folderFiles?.length ?? 0 : 0;
   const runtime = video.isFolder
@@ -1783,9 +1539,7 @@ const VideoListRow = memo(function VideoListRow({
           className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
         >
           <span className="w-10 h-10 rounded-full bg-white flex items-center justify-center shadow-lg">
-            <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden>
-              <path d="M8.5 5.2v13.6a1 1 0 0 0 1.52.85l10.5-6.8a1 1 0 0 0 0-1.7l-10.5-6.8A1 1 0 0 0 8.5 5.2z" fill="black" />
-            </svg>
+            <PlayGlyph className="w-5 h-5" />
           </span>
         </button>
         {progress != null && progress > 0 && (
@@ -1868,7 +1622,7 @@ export function VideoCollection({
   }
   return (
     <div className="pt-32 pl-4 pr-6 pb-12 overflow-visible">
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-4 gap-y-20 overflow-visible">
+      <div className="card-grid [--cols:6] gap-x-4 gap-y-20 overflow-visible">
         {videos.map((video, i) => (
           <div key={keyOf(video, i)} className="relative hover:z-[600] overflow-visible">
             <VideoCard

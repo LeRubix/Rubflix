@@ -1,5 +1,5 @@
 import type { LocalFile } from '../components/NetflixUI';
-import { applyMediaOverride, isTmdbDisabled } from './mediaOverrides';
+import { applyMediaOverride, getEditedField, isTmdbDisabled } from './mediaOverrides';
 import { getSeasonGroupKey, resolveEpisodeNumbers, isSeasonFolderName, isStrictSeasonFolderName } from './episodeParsing';
 import { parseSeriesFolderName } from './metadata';
 import { getCachedForVideo } from './tmdb';
@@ -211,7 +211,7 @@ export function buildSeriesFolders(shows: LocalFile[]): LocalFile[] {
         year: seriesYear,
         description: `A collection of ${sorted.length} video files inside the ${root} folder.`,
       },
-      dateModified: Date.now(),
+      dateModified: Math.max(0, ...sorted.map((ep) => ep.dateModified ?? 0)), // its newest episode
     };
     return applyMediaOverride(folder);
   });
@@ -351,11 +351,10 @@ export function getItemGenres(item: LocalFile): string[] {
     genres.push(trimmed);
   };
 
-  if (item.meta?.genre) {
-    for (const part of item.meta.genre.split(',')) add(part);
-  }
+  const edited = getEditedField(item.path, 'genre');
+  for (const part of (edited ?? item.meta?.genre ?? '').split(',')) add(part);
 
-  if (!isTmdbDisabled(item)) {
+  if (!edited && !isTmdbDisabled(item)) {
     const cached = getCachedForVideo(item);
     for (const genre of cached?.genres ?? []) add(genre);
   }

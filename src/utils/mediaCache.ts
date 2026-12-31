@@ -22,15 +22,44 @@ function persistedRecord<T>(key: string) {
     }
     return data!;
   };
+  // Writes are batched: a library scan probes hundreds of files, and writing the
+  // whole record after each one made that quadratic.
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (!data) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {
+      // storage full: keep the in-memory value
+    }
+  };
+  if (typeof window !== 'undefined') window.addEventListener('beforeunload', flush);
   return {
     get: (k: string): T | undefined => read()[k],
     set: (k: string, value: T) => {
       read()[k] = value;
-      try {
-        localStorage.setItem(key, JSON.stringify(data));
-      } catch {
-        // storage full: keep the in-memory value
+      if (!timer) timer = setTimeout(flush, 1000);
+    },
+    /** Keeps only entries for these paths. Returns how many were removed. */
+    prune: (keep: Set<string>): number => {
+      const all = read();
+      let removed = 0;
+      for (const k of Object.keys(all)) {
+        if (!keep.has(k)) {
+          delete all[k];
+          removed++;
+        }
       }
+      if (removed) flush();
+      return removed;
+    },
+    clear: () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      data = {};
+      localStorage.removeItem(key);
     },
   };
 }
@@ -177,4 +206,14 @@ export function describeResolution({ width, height }: Resolution): string {
   ] as const;
   const named = lines.find(([w, h]) => width >= w * 0.95 || height >= h * 0.95);
   return `${named ? named[1] : height}p`;
+}
+
+/** Drops probed durations and formats for files that aren't in `keep`. */
+export function pruneMediaRecords(keep: Set<string>): number {
+  return durations.prune(keep) + formats.prune(keep);
+}
+
+export function clearMediaRecords(): void {
+  durations.clear();
+  formats.clear();
 }

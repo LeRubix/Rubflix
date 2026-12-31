@@ -8,16 +8,16 @@
 
 Kudflix is a Windows desktop app that turns the video folders on your PC into a polished, poster-filled library, and plays them with the **mpv** engine. It also has a built-in **Watch Online** tab for YouTube, powered by **yt-dlp**.
 
-[![Latest Release](https://img.shields.io/github/v/release/NekoIsUnavailable/Kudflix?style=for-the-badge&color=E50914&logo=github)](https://github.com/NekoIsUnavailable/Kudflix/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows)](https://github.com/NekoIsUnavailable/Kudflix/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/LeRubix/Rubflix?style=for-the-badge&color=E50914&logo=github)](https://github.com/LeRubix/Rubflix/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows)](https://github.com/LeRubix/Rubflix/releases/latest)
 [![Player Engine](https://img.shields.io/badge/Player-MPV%20Engine-purple?style=for-the-badge)](https://mpv.io)
 [![Online Streaming](https://img.shields.io/badge/Online-yt--dlp-FF0000?style=for-the-badge&logo=youtube)](https://github.com/yt-dlp/yt-dlp)
 [![License](https://img.shields.io/badge/License-Open%20Source-brightgreen?style=for-the-badge)](LICENSE)
-[![Discord](https://img.shields.io/badge/Discord-Rich%20Presence-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://github.com/NekoIsUnavailable/Kudflix)
+[![Discord](https://img.shields.io/badge/Discord-Rich%20Presence-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://github.com/LeRubix/Rubflix)
 
 <br/>
 
-<a href="https://github.com/NekoIsUnavailable/Kudflix/releases/latest">
+<a href="https://github.com/LeRubix/Rubflix/releases/latest">
   <img src="https://img.shields.io/badge/⬇%20Download-Latest%20Release-E50914?style=for-the-badge&logo=windows" height="40" />
 </a>
 
@@ -79,7 +79,7 @@ Everything lives on your PC. Kudflix only goes online to fetch artwork and detai
 
 ### 1. Install
 
-Pick whichever suits you from the [latest release](https://github.com/NekoIsUnavailable/Kudflix/releases/latest):
+Pick whichever suits you from the [latest release](https://github.com/LeRubix/Rubflix/releases/latest):
 
 - **Installer (`.exe`), recommended.** Run it and Kudflix installs for your user account, with Desktop and Start Menu shortcuts. No admin rights needed.
 - **Portable (`.zip`).** Extract it anywhere, even a USB stick, and run `Kudflix.exe`. Nothing is installed.
@@ -147,9 +147,9 @@ Anime/
 
 Every title has an **Edit** panel where you can:
 
-- Choose the **metadata source**: TMDB, AniList, or **local info only** (no online lookups at all).
-- Point it at the exact **TMDB ID** or **AniList ID** when the automatic match is wrong.
-- Write your own **description**.
+- Change the **title, year, genres and description**.
+- Use your own **background, logo and poster**, from a file or a link, cropped to fit. Linked images are downloaded once and kept.
+- **Search TMDB or AniList** for the right title when the automatic match is wrong, or pick **local info only** (no online lookups at all).
 - Use the **series thumbnail for every episode** instead of per-episode images.
 - Set a per-show **outro skip** length, so the next-episode prompt appears at the right moment.
 - **Reset** everything back to automatic.
@@ -196,6 +196,16 @@ A distraction-free YouTube tab, with no browser, account, ads or API key needed.
 - **Letterboxd import.** Drop in your Letterboxd export (the `.zip` or its CSV files) and your films watched elsewhere, along with your ratings, join your stats, including a half-star rating chart. A film you've logged in both places only counts once.
 - **Back up your stats.** Export a profile's watch history and Letterboxd data as one file, and import it again on another PC or after a reinstall.
 
+### Phone remote and other PCs
+
+Off until you turn it on in **Settings → Devices**. Works on your own network, with no account or server.
+
+- **Phone remote.** Scan a code to control playback, volume and subtitles, and to start titles, from your phone's browser.
+- **Sync PCs.** Resume points, watched marks, history, lists and profiles stay the same on each PC.
+- **Watch from another PC.** Titles on a paired PC show up in your library and stream straight from it while Kudflix is open there.
+
+The first time, your phone's browser warns that the connection isn't private, because your PC makes its own certificate. Check the address matches the one on your PC, then continue.
+
 ### Discord Rich Presence
 
 Show your friends what you're watching:
@@ -210,6 +220,7 @@ Show your friends what you're watching:
 - **Wallpaper** behind the interface, with adjustable darkness.
 - **Rename the app.** Call it whatever you like; the name shows in the top-left corner.
 - **Two app icons** for the window, taskbar and shortcuts, and the option to hide the header logo.
+- **Banner order**: random, most recommended, newest added or alphabetical.
 - **Interface size** to scale the whole app up or down.
 - **Info page buttons** as separate icons or tucked into a ⋯ menu.
 - **Update notices** let you know when a new version is out.
@@ -246,7 +257,9 @@ Elsewhere in the app, <kbd>Esc</kbd> closes whatever window or panel is open.
   - Title names are sent to **TMDB** and **AniList** to look up artwork and details. (Pick **local info only** on a title to stop this for it.)
   - **GitHub** is checked for new versions.
   - **YouTube** is contacted only when you use Watch Online.
+  - **Images you add by link** are downloaded once from that link.
   - **Discord** receives what you're watching only if Rich Presence is on and Discord is running.
+- **Devices stay on your network.** The phone remote and PC sync are off by default, only accept devices you've paired, and encrypt everything. Anyone holding a paired phone can control Kudflix, so remove phones you no longer use.
 - **Your own TMDB key.** Kudflix ships with a shared TMDB key that works out of the box. If you'd rather use your own, add it in **Settings → Advanced → Metadata**.
 - **Start over.** **Settings → Advanced → Reset all app data** erases everything Kudflix has stored. Your video files are not touched.
 
@@ -310,7 +323,7 @@ You'll need [Node.js](https://nodejs.org) 22 or newer and Git, on Windows.
 
 ```bash
 # Get the code
-git clone https://github.com/NekoIsUnavailable/Kudflix.git
+git clone https://github.com/LeRubix/Rubflix.git
 cd Kudflix
 
 # Install dependencies and download the bundled mpv / yt-dlp

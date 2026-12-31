@@ -124,7 +124,7 @@ export function AudioSubtitlePanel({
   const patchStyle = (patch: Partial<SubtitleStyle>) => onSubtitleStyleChange({ ...subtitleStyle, ...patch });
 
   return (
-    <div className="flex flex-col w-[min(720px,90vw)] max-h-[min(520px,70vh)]">
+    <div className="flex flex-col w-[min(720px,calc(100vw/var(--ui-zoom)-11.5rem))] max-h-[min(520px,calc(70vh/var(--ui-zoom)))]">
       <PanelHeader title="Audio & Subtitles" onClose={onClose} />
       <div className="flex min-h-0 flex-1">
       <div className="flex-1 min-w-0 flex flex-col border-r border-white/10">
@@ -173,7 +173,7 @@ export function AudioSubtitlePanel({
                 transition={{ duration: 0.25, ease: 'easeInOut' }}
                 className="overflow-hidden"
               >
-                <div className="max-h-[min(220px,28vh)] overflow-y-auto player-scroll pb-2">
+                <div className="max-h-[min(220px,calc(28vh/var(--ui-zoom)))] overflow-y-auto player-scroll pb-2">
                   <StyleRow
                     label="Size"
                     value={subtitleStyle.size}
@@ -260,7 +260,7 @@ export function SpeedPanel({ speed, onSelect, onClose }: { speed: number; onSele
   const fill = (activeIndex / (SPEED_OPTIONS.length - 1)) * 100;
 
   return (
-    <div className="w-[min(560px,85vw)]">
+    <div className="w-[min(560px,calc(100vw/var(--ui-zoom)-11.5rem))]">
       <PanelHeader title="Playback Speed" onClose={onClose} />
       <div className="relative mx-11 mb-6">
         <div className="absolute top-[9px] left-0 right-0 h-0.5 bg-white/25" />

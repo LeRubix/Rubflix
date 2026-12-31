@@ -22,6 +22,13 @@ export const WATCHED_INDICATOR_OPTIONS: ThemedSelectOption<'always' | 'hover' | 
   { value: 'never', label: 'Never show' },
 ];
 
+export const HERO_ORDER_OPTIONS: ThemedSelectOption<'random' | 'recommended' | 'newest' | 'alphabetical'>[] = [
+  { value: 'random', label: 'Random' },
+  { value: 'recommended', label: 'Most recommended' },
+  { value: 'newest', label: 'Newest added' },
+  { value: 'alphabetical', label: 'Alphabetical' },
+];
+
 export const DETAIL_MODAL_ACTIONS_OPTIONS: ThemedSelectOption<'icons' | 'menu'>[] = [
   { value: 'menu', label: '⋯ overflow menu' },
   { value: 'icons', label: 'Icons only' },

@@ -94,7 +94,7 @@ export function matchesLengthRange(item: LocalFile, minMinutes: number, maxMinut
 }
 
 function getItemYear(item: LocalFile): number | null {
-  const y = item.meta?.year;
+  const y = item.meta?.year || getCachedForVideo(item)?.year;
   if (!y) return null;
   const parsed = parseInt(y, 10);
   return Number.isFinite(parsed) ? parsed : null;
@@ -105,7 +105,7 @@ export function matchesDirectorFilter(item: LocalFile, query: string): boolean {
   if (!q) return true;
   const cached = getCachedForVideo(item);
   if (cached?.director?.toLowerCase().includes(q)) return true;
-  if (cached?.cast?.some((name) => name.toLowerCase().includes(q))) return true;
+  if ([...(cached?.cast ?? []), ...(cached?.creators ?? [])].some((name) => name.toLowerCase().includes(q))) return true;
   return false;
 }
 

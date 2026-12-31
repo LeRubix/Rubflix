@@ -30,7 +30,7 @@ import { SortControl } from './SortControl';
 import { ConfirmDialog } from './ConfirmDialog';
 import { sortVideos, type SortField, type SortState } from '../utils/sorting';
 
-const GRID_SORT_FIELDS: SortField[] = ['title', 'year', 'added', 'length', 'size'];
+const GRID_SORT_FIELDS: SortField[] = ['title', 'score', 'year', 'added', 'length', 'size'];
 
 
 type Panel = 'titles' | 'add';
@@ -167,7 +167,7 @@ export function UserListGridModal({
 
   if (!list) {
     return createPortal(
-      <div className="fixed inset-0 z-[500] bg-[#141414] flex items-center justify-center">
+      <div className="fixed inset-0 z-[500] bg-[#141414] flex items-center justify-center" style={{ zoom: 'var(--ui-zoom)' }}>
         <p className="text-gray-400">This list no longer exists.</p>
         <button type="button" onClick={onClose} className="ml-4 text-white underline">
           Close
@@ -184,6 +184,7 @@ export function UserListGridModal({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className="fixed inset-0 z-[500] bg-[#141414] flex flex-col pt-24"
+        style={{ zoom: 'var(--ui-zoom)' }}
         onClick={onClose}
       >
         <motion.div

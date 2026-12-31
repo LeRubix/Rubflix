@@ -10,15 +10,8 @@ const path = require('path');
 const crypto = require('crypto');
 const fp = require('./introFingerprint.cjs');
 
-const PRINT_VERSION = 1;
-
 function printFile(printDir, file, seconds) {
-  const st = fs.statSync(file);
-  const key = crypto
-    .createHash('sha1')
-    .update(`${PRINT_VERSION}|${seconds}|${file.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`)
-    .digest('hex');
-  return path.join(printDir, `${key}.bin`);
+  return path.join(printDir, fp.printFileName(file, seconds));
 }
 
 /** Fingerprint of a file's opening, from disk when already made. */

@@ -369,4 +369,4 @@ async function download(fileId) {
   };
 }
 
-module.exports = { search, download, login, logout, status, isConfigured, ApiError };
+module.exports = { encrypt, decrypt, search, download, login, logout, status, isConfigured, ApiError };

@@ -91,10 +91,11 @@ async function fetchLatestRelease(): Promise<{ version: string; url: string | nu
   }
 }
 
-export async function checkForAppUpdate(currentVersion: string): Promise<AppUpdateInfo> {
+/** `force` skips the 12-hour cache (the "Check for updates" button). */
+export async function checkForAppUpdate(currentVersion: string, force = false): Promise<AppUpdateInfo> {
   const now = Date.now();
   const cached = readCache();
-  if (cached && now - cached.checkedAt < CACHE_TTL_MS && cached.latestVersion) {
+  if (!force && cached && now - cached.checkedAt < CACHE_TTL_MS && cached.latestVersion) {
     return isNewerVersion(cached.latestVersion, currentVersion)
       ? {
           status: 'update',

@@ -3,6 +3,20 @@ const DB_VERSION = 2;
 const STORE = 'media';
 const HISTORY_THUMB_STORE = 'watchHistoryThumbs';
 
+const MAX_THUMB_WIDTH = 960;
+
+/** A frame as a small WebP data URL; null when it can't be drawn. */
+export function encodeThumbnail(source: CanvasImageSource, width: number, height: number): string | null {
+  const scale = Math.min(1, MAX_THUMB_WIDTH / width);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/webp', 0.75);
+}
+
 export interface CachedMediaEntry {
   path: string;
   thumbnail: string | null;
@@ -180,6 +194,101 @@ export async function pruneCachedMedia(validPaths: Set<string>): Promise<void> {
         if (!validPaths.has(entry.path)) cursor.delete();
         cursor.continue();
       };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore
+  }
+}
+
+/** Approximate bytes held by thumbnails (the bulk of this database). */
+export async function estimateThumbnailBytes(): Promise<number> {
+  try {
+    const db = await openDb();
+    let total = 0;
+    for (const storeName of [STORE, HISTORY_THUMB_STORE]) {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          const v = cursor.value as { thumbnail?: string | null; path?: string; id?: string };
+          total += (v.thumbnail?.length ?? 0) + (v.path?.length ?? v.id?.length ?? 0) * 2 + 32;
+          cursor.continue();
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+/** Removes saved history frames no history entry points at any more. */
+export async function pruneWatchHistoryThumbs(keepIds: Set<string>): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(HISTORY_THUMB_STORE, 'readwrite');
+      const req = tx.objectStore(HISTORY_THUMB_STORE).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        if (!keepIds.has((cursor.value as { id: string }).id)) cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore
+  }
+}
+
+/** Re-encodes thumbnails saved by older versions (1280px JPEG) to today's smaller format. */
+export async function shrinkOldThumbnails(): Promise<void> {
+  try {
+    const db = await openDb();
+    const request = <T>(req: IDBRequest<T>) =>
+      new Promise<T>((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    for (const name of [STORE, HISTORY_THUMB_STORE]) {
+      const keys = await request(db.transaction(name).objectStore(name).getAllKeys());
+      for (const key of keys) {
+        const row = (await request(db.transaction(name).objectStore(name).get(key))) as { thumbnail?: string | null } | undefined;
+        if (!row?.thumbnail?.startsWith('data:image/jpeg')) continue;
+        try {
+          const img = new Image();
+          img.src = row.thumbnail;
+          await img.decode();
+          const thumbnail = encodeThumbnail(img, img.naturalWidth, img.naturalHeight);
+          if (thumbnail && thumbnail.length < row.thumbnail.length) {
+            await request(db.transaction(name, 'readwrite').objectStore(name).put({ ...row, thumbnail }));
+          }
+        } catch {
+          // Unreadable image: leave it as it is.
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Empties both thumbnail stores. */
+export async function clearThumbnailCache(): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE, HISTORY_THUMB_STORE], 'readwrite');
+      tx.objectStore(STORE).clear();
+      tx.objectStore(HISTORY_THUMB_STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

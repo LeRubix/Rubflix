@@ -387,6 +387,28 @@ export function VideoPlayer({ session }: { session: PlayerSession }) {
     },
   });
 
+  // Buttons pressed on a phone do what the same buttons here do.
+  const remoteCommand = ({ action, value }: { action: string; value?: number | boolean | null }) => {
+    noteActivity();
+    poke();
+    switch (action) {
+      case 'toggle': return togglePause();
+      case 'seek': return skip(value as number);
+      case 'seekTo': return seekTo(value as number);
+      case 'volume': return setVolume(value as number);
+      case 'mute': return value !== muted && toggleMute();
+      case 'audio': return void selectAudio(value as number);
+      case 'subtitle': return selectSubtitle(value as number | null);
+      case 'prev': return playPrev();
+      case 'next': return playNext();
+      case 'fullscreen': return toggleFullscreen();
+      case 'stop': return exitPlayer();
+    }
+  };
+  const remoteCommandRef = useRef(remoteCommand);
+  remoteCommandRef.current = remoteCommand;
+  useEffect(() => api.onPlayerRemoteCommand?.((c) => remoteCommandRef.current(c)), [api]);
+
   // Single click toggles playback; double click toggles full screen
   const handleSurfaceClick = () => {
     if (openPanel) return;

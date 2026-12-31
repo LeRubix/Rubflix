@@ -20,13 +20,13 @@
     background-color: var(--color-netflix-black);
   }
 
-  /* Playing: hide the library and let mpv's video show through. */
+  /* Playing: hide the library (its full-page grids are outside #root) and let mpv's video show through. */
   html.playing,
   html.playing body {
     background: transparent !important;
     overflow: hidden;
   }
-  html.playing #root {
+  html.playing body > :not(#player-root) {
     visibility: hidden;
   }
 
@@ -170,4 +170,14 @@ html.has-wallpaper:not(.playing) body::before {
 }
 .player-scroll::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.2);
+}
+
+/* Full-page card grids: --cols columns at 100% interface size (1.15 is
+   UI_ZOOM_BASE), fewer and bigger cards above it, more and smaller below. */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(9rem, calc((100% - (var(--cols) - 1) * 1.5rem) / var(--cols) * var(--ui-zoom, 1.15) / 1.15)), 1fr)
+  );
 }

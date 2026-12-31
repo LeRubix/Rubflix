@@ -43,14 +43,16 @@ export function SearchFilterSidebar({
   onChange,
   genres,
   lockMediaType,
+  defaultExpanded = false,
 }: {
   filters: CatalogFilters;
   onChange: (filters: CatalogFilters) => void;
   genres: string[];
   /** When set, hides the media-type control (e.g. list is movies-only). */
   lockMediaType?: 'movie' | 'tv';
+  defaultExpanded?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const activeCount = countActiveFilters(filters);
 
   type GenreState = 'none' | 'include' | 'exclude';

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<title>Kudflix remote</title>
+<link rel="stylesheet" href="/remote.css">
+</head>
+<body>
+<p id="message" role="status">Connecting…</p>
+<div id="app" hidden>
+  <main id="remote">
+    <div id="idle">
+      <h1>Nothing playing</h1>
+      <p>Pick something from the library and it starts on your PC.</p>
+      <button id="browse" class="primary">Open library</button>
+    </div>
+    <div id="player" hidden>
+      <img id="art" alt="">
+      <h1 id="title"></h1>
+      <p id="subtitle"></p>
+      <input id="seek" type="range" min="0" step="1" aria-label="Position">
+      <div class="times"><span id="now"></span><span id="left"></span></div>
+      <div class="buttons">
+        <button id="prev" aria-label="Previous episode"></button>
+        <button id="back" aria-label="Back 10 seconds"></button>
+        <button id="toggle" aria-label="Play or pause"></button>
+        <button id="forward" aria-label="Forward 10 seconds"></button>
+        <button id="next" aria-label="Next episode"></button>
+      </div>
+      <div class="volume">
+        <button id="mute" aria-label="Mute"></button>
+        <input id="volume" type="range" min="0" max="100" step="1" aria-label="Volume">
+      </div>
+      <div class="tracks">
+        <label>Audio<select id="audio"></select></label>
+        <label>Subtitles<select id="subs"></select></label>
+      </div>
+      <div class="extra">
+        <button id="fullscreen">Full screen</button>
+        <button id="stop">Stop</button>
+      </div>
+    </div>
+  </main>
+  <main id="library" hidden>
+    <input id="search" type="search" placeholder="Search" aria-label="Search the library" autocomplete="off">
+    <section id="resume"><h2>Continue watching</h2><div class="row"></div></section>
+    <section><h2 id="count"></h2><div id="grid"></div></section>
+  </main>
+  <nav>
+    <button data-view="remote">Remote</button>
+    <button data-view="library">Library</button>
+  </nav>
+  <dialog id="details">
+    <img alt="">
+    <h2></h2>
+    <p></p>
+    <button class="primary">Play</button>
+    <ol></ol>
+  </dialog>
+</div>
+<div id="toast" role="alert" hidden></div>
+<script src="/remote.js"></script>
+</body>
+</html>

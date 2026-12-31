@@ -4,7 +4,7 @@ import { basenameFromPath, cleanTitle, parseFilenameMeta, parseSeriesFolderName 
 import { getInheritedMediaOverride, isTmdbDisabled } from './mediaOverrides';
 import { runWithConcurrency } from './concurrency';
 import { getActiveTmdbApiKey } from './settings';
-import { searchAniList, fetchAniListById, getAniListCache, cleanAnimeQuery } from './anilist';
+import { searchAniList, fetchAniListById, getAniListCache, cleanAnimeQuery, searchAniListTitles } from './anilist';
 
 const CACHE_KEY = 'tmdb_metadata_cache_v6';
 const EP_CACHE_KEY = 'tmdb_episodes_cache_v3';
@@ -331,8 +331,22 @@ export function findCachedByTitle(mediaType: 'movie' | 'tv', title: string, year
 export function getCachedLookup(opts: TMDBLookupOptions): TMDBResult | null | undefined {
   const cache = getFullCache();
   const key = cacheKey(opts);
-  if (key in cache) return cache[key];
+  if (key in cache) {
+    rememberLookup(opts, cache[key]);
+    return cache[key];
+  }
   return undefined;
+}
+
+/**
+ * "movie:123" -> the lookup that found it, so a logo request can use the details
+ * call (which brings the logo along) instead of a separate /images call.
+ */
+const lookupById = new Map<string, TMDBLookupOptions>();
+function rememberLookup(lookup: TMDBLookupOptions, r: TMDBResult | null | undefined) {
+  if (!r || r.provider === 'anilist') return;
+  const idKey = r.movieId ? `movie:${r.movieId}` : r.tvId ? `tv:${r.tvId}` : null;
+  if (idKey && !lookupById.has(idKey)) lookupById.set(idKey, lookup);
 }
 
 export function isAniListVideo(video: LocalFile): boolean {
@@ -473,6 +487,7 @@ async function fetchAndCache(
         : await searchTMDB(lookup);
     cache[key] = result;
     saveCache(cache);
+    rememberLookup(lookup, result);
     return result;
   } catch (err) {
     if (err instanceof TmdbTransientError) return null;
@@ -1120,9 +1135,10 @@ export { resolveEpisodeNumbers, getSeasonGroupKey } from './episodeParsing';
 
 export function tmdbArtwork(
   tmdb: TMDBResult | null | undefined,
-  video: Pick<LocalFile, 'thumbnail' | 'localFanart' | 'localPoster'>,
+  video: Pick<LocalFile, 'thumbnail' | 'localFanart' | 'localPoster' | 'art'>,
 ): string | undefined {
   return (
+    video.art?.backdrop ||
     tmdb?.backdrop ||
     tmdb?.poster ||
     video.localFanart ||
@@ -1130,6 +1146,11 @@ export function tmdbArtwork(
     video.thumbnail ||
     undefined
   );
+}
+
+/** The stored 1280px TMDB URL at 780px: plenty for a card, and about half the download. */
+export function cardArtwork<T extends string | null | undefined>(url: T): T {
+  return (url && url.replace('/t/p/w1280/', '/t/p/w780/')) as T;
 }
 
 /**
@@ -1141,6 +1162,38 @@ export function tmdbSrcSet(url: string | undefined): string | undefined {
   const m = url?.match(/^(https:\/\/image\.tmdb\.org\/t\/p\/)w\d+(\/.+)$/);
   if (!m) return undefined;
   return `${m[1]}w1280${m[2]} 1280w, ${m[1]}original${m[2]} 3840w`;
+}
+
+export interface TitleMatch {
+  id: number;
+  title: string;
+  year: string;
+  poster: string | null;
+}
+
+/** Titles to choose from when a match is wrong: a search, or the one with a known id. */
+export async function searchTitles(
+  by: { query: string } | { id: string },
+  provider: 'tmdb' | 'anilist',
+  mediaType: 'movie' | 'tv',
+): Promise<TitleMatch[]> {
+  if (provider === 'anilist') return searchAniListTitles(by);
+  await waitForRateSlot();
+  const base = `https://api.themoviedb.org/3`;
+  const auth = `api_key=${apiKey()}&language=en-US`;
+  const res = await fetch(
+    'id' in by ? `${base}/${mediaType}/${by.id}?${auth}` : `${base}/search/${mediaType}?${auth}&query=${encodeURIComponent(by.query)}`,
+  );
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`TMDB ${res.status}`);
+  const data = await res.json();
+  type Hit = { id: number; title?: string; name?: string; release_date?: string; first_air_date?: string; poster_path?: string | null };
+  return (('id' in by ? [data] : data.results ?? []) as Hit[]).slice(0, 15).map((h) => ({
+    id: h.id,
+    title: h.title || h.name || '',
+    year: (h.release_date || h.first_air_date || '').slice(0, 4),
+    poster: h.poster_path ? `https://image.tmdb.org/t/p/w92${h.poster_path}` : null,
+  }));
 }
 
 /** Average review score out of 10 ("7.8"), or null when there is none. */
@@ -1246,7 +1299,28 @@ export function fetchTitleLogo(r: TMDBResult | null | undefined): Promise<TitleL
   if (cached !== undefined) return Promise.resolve(cached);
   let p = logoInflight.get(key);
   if (p) return p;
-  p = (async () => {
+  // Details not fetched yet: fetch them now. The logo comes with them, and the
+  // details pass would have made that call for this title anyway.
+  const lookup = lookupById.get(key);
+  const cachedMeta = lookup ? getFullCache()[cacheKey(lookup)] : undefined;
+  if (lookup && cachedMeta && !hasFullDetails(cachedMeta)) {
+    p = fetchTMDBDetailsForLookup(lookup)
+      .then(() => {
+        const known = getCachedLogo(r); // null = TMDB has none, a real answer
+        return known !== undefined ? known : fetchLogoImages(key);
+      })
+      .finally(() => logoInflight.delete(key));
+    logoInflight.set(key, p);
+    return p;
+  }
+  p = fetchLogoImages(key);
+  logoInflight.set(key, p);
+  return p;
+}
+
+/** A title's logo from the /images endpoint (when its details are already cached). */
+function fetchLogoImages(key: string): Promise<TitleLogo | null> {
+  const p = (async () => {
     if (logoActive >= LOGO_CONCURRENCY) await new Promise<void>((resolve) => logoQueue.push(resolve));
     logoActive++;
     try {
@@ -1272,6 +1346,78 @@ export function fetchTitleLogo(r: TMDBResult | null | undefined): Promise<TitleL
       logoInflight.delete(key);
     }
   })();
-  logoInflight.set(key, p);
   return p;
+}
+
+// --- Cache management -------------------------------------------------------------------
+
+/** Every TMDB cache's localStorage key, for size reporting. */
+export const TMDB_CACHE_KEYS = [
+  CACHE_KEY,
+  EP_CACHE_KEY,
+  SEASON_BULK_CACHE_KEY,
+  'tmdb_person_imdb_v1',
+  'tmdb_logos_v1',
+  'tmdb_logo_misses_v1',
+];
+
+/**
+ * Keeps metadata only for the given cache keys (titles in the library or in
+ * someone's history), plus the logos and episode data of those titles.
+ * Returns how many entries were removed.
+ */
+export function pruneTmdbCaches(keepKeys: Set<string>): number {
+  let removed = 0;
+  const meta = getFullCache();
+  const nextMeta: Record<string, TMDBResult | null> = {};
+  const movieIds = new Set<number>();
+  const tvIds = new Set<number>();
+  for (const [k, v] of Object.entries(meta)) {
+    if (!keepKeys.has(k)) {
+      removed++;
+      continue;
+    }
+    nextMeta[k] = v;
+    if (v?.movieId) movieIds.add(v.movieId);
+    if (v?.tvId) tvIds.add(v.tvId);
+  }
+  saveCache(nextMeta);
+
+  const keepId = (k: string) => {
+    const [type, id] = k.split(':');
+    return type === 'movie' ? movieIds.has(Number(id)) : type === 'tv' ? tvIds.has(Number(id)) : false;
+  };
+  for (const store of [logoStore, logoMissStore] as const) {
+    const all = store.get() as Record<string, unknown>;
+    const next: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(all)) {
+      if (keepId(k)) next[k] = v;
+      else removed++;
+    }
+    (store.save as (n: Record<string, unknown>) => void)(next);
+  }
+
+  const keepTv = (k: string) => tvIds.has(Number(k.split('_')[0]));
+  const eps = getEpisodeCache();
+  const nextEps: Record<string, TMDBEpisodeMeta | null> = {};
+  for (const [k, v] of Object.entries(eps)) {
+    if (keepTv(k)) nextEps[k] = v;
+    else removed++;
+  }
+  saveEpisodeCache(nextEps);
+  const bulk = getSeasonBulkCache();
+  const nextBulk: Record<string, true | null> = {};
+  for (const [k, v] of Object.entries(bulk)) {
+    if (keepTv(k)) nextBulk[k] = v;
+  }
+  saveSeasonBulkCache(nextBulk);
+  return removed;
+}
+
+/** Forgets every TMDB response (they're fetched again as needed). */
+export function clearAllTmdbCaches(): void {
+  for (const store of [metadataStore, episodeStore, seasonBulkStore, personImdbStore, logoStore, logoMissStore]) {
+    store.reset();
+  }
+  invalidateTmdbSession();
 }

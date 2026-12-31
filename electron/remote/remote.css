@@ -1,0 +1,67 @@
+:root { --accent: #e50914; color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: #141414; color: #fff; -webkit-tap-highlight-color: transparent;
+  font: 16px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+button:active { opacity: .6; }
+button:disabled { opacity: .25; }
+:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+h1 { font-size: 1.4rem; line-height: 1.25; margin: 0; text-wrap: balance; }
+h2 { font-size: 1rem; margin: 0 0 .75rem; }
+p { margin: .25rem 0 0; color: #a3a3a3; }
+svg { width: 1.75rem; height: 1.75rem; fill: currentColor; display: block; }
+#message { min-height: 100dvh; display: grid; place-content: center; padding: 2rem; margin: 0; text-align: center; color: #d4d4d4; }
+main { padding: max(1rem, env(safe-area-inset-top)) 1.25rem calc(5.5rem + env(safe-area-inset-bottom)); max-width: 34rem; margin: auto; }
+.primary { background: #fff; color: #000; font-weight: 700; border-radius: .375rem; padding: .75rem 1.5rem; margin-top: 1.25rem; }
+
+#remote { min-height: 100dvh; display: flex; flex-direction: column; justify-content: center; }
+#idle { text-align: center; }
+#art { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: .5rem; background: #262626; margin-bottom: 1.25rem; display: block; }
+#art:not([src]) { visibility: hidden; }
+input[type=range] { width: 100%; height: 2.25rem; margin: 0; accent-color: var(--accent); }
+#seek { margin-top: 1rem; }
+.times { display: flex; justify-content: space-between; font-size: .8rem; color: #a3a3a3; font-variant-numeric: tabular-nums; }
+.buttons { display: flex; align-items: center; justify-content: space-between; margin: 1.25rem 0; }
+.buttons button { padding: .75rem; }
+#toggle { background: #fff; color: #000; border-radius: 50%; padding: 1.1rem; }
+#toggle svg { width: 2rem; height: 2rem; }
+.volume { display: flex; align-items: center; gap: .75rem; }
+.volume svg { width: 1.5rem; height: 1.5rem; }
+.tracks, .extra { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin-top: 1rem; }
+.tracks label { font-size: .8rem; color: #a3a3a3; min-width: 0; }
+select, .extra button, #search {
+  width: 100%; background: #262626; border: 1px solid #3a3a3a; border-radius: .375rem; padding: .65rem .75rem; margin-top: .3rem; color: #fff;
+}
+.extra button { margin: 0; font-weight: 600; }
+
+#search { position: sticky; top: max(.75rem, env(safe-area-inset-top)); z-index: 1; margin: 0 0 1.25rem; }
+.row { display: flex; gap: .6rem; overflow-x: auto; margin: 0 -1.25rem 1.5rem; padding: 0 1.25rem; scrollbar-width: none; }
+.row .item { width: 7rem; flex: none; }
+#grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .9rem .6rem; }
+.item { text-align: left; content-visibility: auto; contain-intrinsic-size: auto 12rem; min-width: 0; }
+.poster { position: relative; aspect-ratio: 2/3; border-radius: .375rem; background: #262626; overflow: hidden; display: grid; place-items: center; padding: .5rem; text-align: center; font-size: .8rem; color: #a3a3a3; }
+.poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); }
+.name { font-size: .8rem; margin-top: .35rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d4d4d4; }
+
+nav {
+  position: fixed; inset: auto 0 0; display: grid; grid-template-columns: 1fr 1fr; background: #1c1c1c; border-top: 1px solid #333;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+nav button { padding: 1rem; font-weight: 600; color: #a3a3a3; }
+nav button[aria-current=page] { color: #fff; box-shadow: inset 0 2px var(--accent); }
+
+dialog { width: 100%; max-width: 34rem; max-height: 85dvh; margin: auto auto 0; border: 0; border-radius: .75rem .75rem 0 0; background: #1c1c1c; color: #fff; padding: 1.25rem; overflow-y: auto; }
+dialog::backdrop { background: rgb(0 0 0 / .7); }
+dialog img { width: 6rem; aspect-ratio: 2/3; object-fit: cover; border-radius: .375rem; float: left; margin-right: 1rem; }
+dialog img:not([src]) { display: none; }
+dialog h2 { font-size: 1.2rem; margin: 0; }
+dialog ol { clear: both; list-style: none; padding: 1rem 0 0; margin: 0; }
+dialog li button { width: 100%; text-align: left; padding: .8rem 0; border-top: 1px solid #333; display: flex; gap: .75rem; }
+dialog li span:first-child { color: #a3a3a3; font-variant-numeric: tabular-nums; min-width: 4.2rem; }
+dialog li .seen { color: #737373; }
+#toast { position: fixed; inset: auto 1rem calc(5rem + env(safe-area-inset-bottom)); background: #fff; color: #000; padding: .8rem 1rem; border-radius: .375rem; text-align: center; z-index: 9; }

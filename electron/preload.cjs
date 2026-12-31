@@ -21,9 +21,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cacheProfileImage: () => ipcRenderer.invoke('cache-profile-image'),
   pickProfileImage: () => ipcRenderer.invoke('pick-profile-image'),
   saveProfileImage: (dataUrl) => ipcRenderer.invoke('save-profile-image', dataUrl),
+  artworkDownload: (url) => ipcRenderer.invoke('artwork-download', url),
+  artworkSave: (bytes) => ipcRenderer.invoke('artwork-save', bytes),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   appUpdateDownload: (version) => ipcRenderer.invoke('app-update-download', version),
   appUpdateInstall: () => ipcRenderer.invoke('app-update-install'),
+  cacheInfo: () => ipcRenderer.invoke('cache-info'),
+  cachePrune: (keepPaths, keepArtwork) => ipcRenderer.invoke('cache-prune', keepPaths, keepArtwork),
+  cacheClearAll: () => ipcRenderer.invoke('cache-clear-all'),
   onAppUpdateProgress: (callback) => subscribe('app-update-progress', callback),
   selectWallpaperImage: () => ipcRenderer.invoke('select-wallpaper-image'),
   playInExternalPlayer: (playerPath, videoPath) => ipcRenderer.invoke('play-in-external-player', playerPath, videoPath),
@@ -75,4 +80,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onPlayerState: (callback) => subscribe('player-state', callback),
   onPlayerFullscreen: (callback) => subscribe('player-fullscreen', callback),
   onPlayerRequestExit: (callback) => subscribe('player-request-exit', callback),
+  onPlayerRemoteCommand: (callback) => subscribe('player-remote-command', callback),
+
+  // Phone remote and other PCs
+  networkStatus: () => ipcRenderer.invoke('network-status'),
+  networkCall: (method, ...args) => ipcRenderer.invoke('network-call', method, ...args),
+  onNetworkChanged: (callback) => subscribe('network-changed', callback),
+  onNetworkNudge: (callback) => subscribe('network-nudge', callback),
+  /** The callback's (awaited) result goes back to the main process. */
+  onNetworkAsk: (callback) => subscribe('network-ask', async ({ id, kind, payload }) => {
+    const value = await Promise.resolve().then(() => callback(kind, payload)).catch((err) => console.error('[network]', kind, err));
+    ipcRenderer.invoke('network-answer', id, value ?? null);
+  }),
+  syncBaseGet: (peerId) => ipcRenderer.invoke('sync-base-get', peerId),
+  syncBaseSet: (peerId, base) => ipcRenderer.invoke('sync-base-set', peerId, base),
 });

@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
+import { AvatarGrid } from './AvatarGrid';
+import { PROFILE_COLORS, SwatchColorPicker } from './ColorPicker';
+import { randomSmileyAvatar } from '../utils/avatarOptions';
 import { Plus, Edit2, Upload, User } from 'lucide-react';
 import {
   DEFAULT_PROFILES,
@@ -13,7 +16,6 @@ export type { Profile } from '../utils/profiles';
 export { DEFAULT_PROFILES } from '../utils/profiles';
 
 // All 9 Key VN avatar options
-const AVATAR_OPTIONS = Array.from({ length: 9 }, (_, i) => `./avatars/key${i + 1}.jpg`);
 
 export function ProfilesScreen({
   onSelect,
@@ -41,18 +43,23 @@ export function ProfilesScreen({
     useProfileImageCropFlow(onAvatarSaved);
 
   useEffect(() => {
-    const saved = localStorage.getItem('netflix_profiles');
-    if (saved) {
-      const parsed = JSON.parse(saved) as Profile[];
-      const { profiles: normalized, changed } = normalizeStoredProfiles(parsed);
-      if (changed) {
-        localStorage.setItem('netflix_profiles', JSON.stringify(normalized));
+    const load = () => {
+      const saved = localStorage.getItem('netflix_profiles');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Profile[];
+        const { profiles: normalized, changed } = normalizeStoredProfiles(parsed);
+        if (changed) {
+          localStorage.setItem('netflix_profiles', JSON.stringify(normalized));
+        }
+        setProfiles(normalized);
+      } else {
+        setProfiles(DEFAULT_PROFILES);
+        localStorage.setItem('netflix_profiles', JSON.stringify(DEFAULT_PROFILES));
       }
-      setProfiles(normalized);
-    } else {
-      setProfiles(DEFAULT_PROFILES);
-      localStorage.setItem('netflix_profiles', JSON.stringify(DEFAULT_PROFILES));
-    }
+    };
+    load();
+    window.addEventListener('kudflix-profiles-changed', load); // one arrived from another PC
+    return () => window.removeEventListener('kudflix-profiles-changed', load);
   }, []);
 
   const saveProfile = (p: Profile) => {
@@ -91,20 +98,18 @@ export function ProfilesScreen({
       <div className='fixed inset-0 z-[400] bg-[#141414] flex flex-col items-center justify-center animate-fade-in'>
         <h1 className='text-3xl md:text-4xl font-bold text-white mb-8 tracking-tight'>Choose Avatar</h1>
         
-        <div className='grid grid-cols-3 gap-4 mb-8'>
-          {AVATAR_OPTIONS.map((avatar, i) => (
-            <button
-              key={i}
-              onClick={() => {
-                setEditingProfile({ ...editingProfile, avatar });
-                setShowAvatarPicker(false);
-              }}
-              className={`w-28 h-28 rounded-lg overflow-hidden border-4 transition-all duration-200 hover:scale-110 hover:shadow-lg hover:shadow-white/10 ${editingProfile.avatar === avatar ? 'border-white scale-105' : 'border-transparent hover:border-gray-500'}`}
-              style={{ animationDelay: `${i * 50}ms` }}
-            >
-              <img src={avatar} alt={`Avatar ${i + 1}`} className='w-full h-full object-cover' />
-            </button>
-          ))}
+        <div className='mb-8'>
+          <AvatarGrid
+            value={editingProfile.avatar}
+            onPick={(avatar) => {
+              setEditingProfile({ ...editingProfile, avatar });
+              setShowAvatarPicker(false);
+            }}
+            gridClassName='grid grid-cols-3 gap-4'
+            itemClassName={(selected) =>
+              `w-28 h-28 rounded-lg overflow-hidden border-4 transition-all duration-200 hover:scale-110 hover:shadow-lg hover:shadow-white/10 ${selected ? 'border-white scale-105' : 'border-transparent hover:border-gray-500'}`
+            }
+          />
         </div>
 
         {/* Custom Upload */}
@@ -161,13 +166,11 @@ export function ProfilesScreen({
               placeholder="Name"
             />
 
-            <div className='flex items-center gap-2 mt-2'>
-              <span className='text-sm text-gray-400 font-semibold'>Color Banner</span>
-              <input 
-                type="color" 
+            <div className='flex flex-col gap-2 mt-2 max-w-[30rem]'>
+              <span className='text-sm text-gray-400 font-semibold'>Profile colour</span>
+              <SwatchColorPicker
                 value={editingProfile.color}
-                onChange={e => setEditingProfile({ ...editingProfile, color: e.target.value })}
-                className='w-8 h-8 rounded cursor-pointer border-none bg-transparent'
+                onChange={(color) => setEditingProfile({ ...editingProfile, color })}
               />
             </div>
           </div>
@@ -287,8 +290,8 @@ export function ProfilesScreen({
             setEditingProfile({
               id: Date.now().toString(),
               name: 'New Profile',
-              color: '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6, '0'),
-              avatar: AVATAR_OPTIONS[Math.floor(Math.random() * AVATAR_OPTIONS.length)]
+              color: PROFILE_COLORS[Math.floor(Math.random() * PROFILE_COLORS.length)],
+              avatar: randomSmileyAvatar()
             });
           }}
         >

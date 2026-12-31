@@ -3,6 +3,9 @@ const fs = require('fs');
 const { execFile } = require('child_process');
 const { app } = require('electron');
 
+/** An internet address. http://127.0.0.1 is a file on another PC, through our own proxy. */
+const isOnline = (p) => /^https?:\/\//.test(p) && !p.startsWith('http://127.0.0.1:');
+
 const SUBTITLE_EXTENSIONS = ['.srt', '.vtt', '.ass', '.ssa', '.sub'];
 
 const BUNDLED_DIR = () => (app.isPackaged
@@ -62,7 +65,7 @@ function runFfprobe(args) {
 }
 
 async function probeMediaDuration(videoPath) {
-  if (!videoPath || typeof videoPath !== 'string' || videoPath.startsWith('http://') || videoPath.startsWith('https://')) {
+  if (!videoPath || typeof videoPath !== 'string' || isOnline(videoPath)) {
     return null;
   }
   const stdout = await runFfprobe([
@@ -103,7 +106,7 @@ const channelsOf = (count, layout) => {
  *   dvProfile?, hdr10Plus?, audio: { codec, profile, channels } | null }
  */
 async function probeMediaFormat(videoPath) {
-  if (!videoPath || typeof videoPath !== 'string' || /^https?:\/\//.test(videoPath)) return null;
+  if (!videoPath || typeof videoPath !== 'string' || isOnline(videoPath)) return null;
 
   const json = await runFfprobe([
     '-v', 'error',
@@ -192,7 +195,7 @@ async function probeMediaFormat(videoPath) {
 }
 
 async function probeMediaAudio(videoPath) {
-  if (!videoPath || typeof videoPath !== 'string' || videoPath.startsWith('http://') || videoPath.startsWith('https://')) {
+  if (!videoPath || typeof videoPath !== 'string' || isOnline(videoPath)) {
     return { audioCodec: null, hasAudio: true };
   }
   const stdout = await runFfprobe([
@@ -208,7 +211,7 @@ async function probeMediaAudio(videoPath) {
 }
 
 async function probeTracks(videoPath) {
-  if (!videoPath || typeof videoPath !== 'string' || videoPath.startsWith('http://') || videoPath.startsWith('https://')) {
+  if (!videoPath || typeof videoPath !== 'string' || isOnline(videoPath)) {
     return { audio: [], subtitles: [] };
   }
   const stdout = await runFfprobe([
@@ -271,7 +274,7 @@ function formatTrackLabel(type, stream, order) {
 }
 
 function findSubtitleFiles(videoPath) {
-  if (!videoPath || typeof videoPath !== 'string' || videoPath.startsWith('http://') || videoPath.startsWith('https://')) {
+  if (!videoPath || typeof videoPath !== 'string' || isOnline(videoPath)) {
     return [];
   }
   const dir = path.dirname(videoPath);

@@ -3,8 +3,9 @@ import { BarChart3, X, Clock, Film, Tv, CheckCircle2, ShieldCheck, Upload, Loade
 import { AnimatePresence, motion } from 'framer-motion';
 import type { LocalFile } from './NetflixUI';
 import { useWatchHistory } from '../hooks/useWatchHistory';
-import { buildTasteStats, type PersonStat, type RatingStats, type StatBar, type StatsFilter, type TasteStats, type YearStat } from '../utils/tasteStats';
+import { buildTasteStats, type PersonStat, type RatingStats, type StatBar, type StatsFilter, type ActivityUnit, type CustomRange, type StatsRange, type TasteStats, type YearStat } from '../utils/tasteStats';
 import { LETTERBOXD_DATA_VERSION, importLetterboxdFiles, matchLetterboxdFilms, removeLetterboxd, useLetterboxd, useLetterboxdMatching } from '../utils/letterboxd';
+import { DateRangePicker } from './DateRangePicker';
 import { ConfirmDialog } from './ConfirmDialog';
 import { exportKudflixData, importKudflixData } from '../utils/kudflixData';
 
@@ -79,12 +80,117 @@ function PeopleList({ people }: { people: PersonStat[] }) {
   );
 }
 
-/** Weekly viewing columns with a hover readout. */
-function WeeklyChart({ weeks, accent }: { weeks: TasteStats['weeks']; accent: string }) {
+const FILTERS = [['all', 'All'], ['movies', 'Movies'], ['series', 'Series']] as const;
+const RANGES = [['7d', '7d'], ['30d', '30d'], ['90d', '90d'], ['1y', '1y'], ['all', 'All time']] as const;
+const RANGE_TITLES = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', '1y': 'Last year', all: 'Last 12 weeks' };
+
+/** Activity chart wording per column size. `prefix` goes before a column's date. */
+const UNITS: Record<ActivityUnit, { prefix: string; current: string; format: Intl.DateTimeFormatOptions }> = {
+  day: { prefix: 'on', current: 'Today', format: { day: 'numeric', month: 'short' } },
+  week: { prefix: 'week of', current: 'This week', format: { day: 'numeric', month: 'short' } },
+  month: { prefix: 'in', current: 'This month', format: { month: 'short', year: 'numeric' } },
+  year: { prefix: 'in', current: 'This year', format: { year: 'numeric' } },
+};
+
+function formatRange({ from, to }: CustomRange): string {
+  const thisYear = new Date().getFullYear();
+  const year = from.getFullYear() !== thisYear || to.getFullYear() !== thisYear ? ('numeric' as const) : undefined;
+  const fmt = (d: Date) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year });
+  return from.getTime() === to.getTime() ? fmt(from) : `${fmt(from)} – ${fmt(to)}`;
+}
+
+function PillTabs<T extends string>({ label, value, onChange, options }: {
+  label: string;
+  value: T;
+  onChange: (value: T) => void;
+  options: readonly (readonly [T, string])[];
+}) {
+  return (
+    <div role="tablist" aria-label={label} className="flex rounded-full bg-white/[0.06] p-0.5">
+      {options.map(([id, text]) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={value === id}
+          onClick={() => onChange(id)}
+          className={`relative px-3.5 py-1.5 text-sm font-semibold rounded-full whitespace-nowrap transition-colors ${
+            value === id ? 'text-black' : 'text-gray-300 hover:text-white'
+          }`}
+        >
+          {value === id && (
+            <motion.span layoutId={`stats-pill-${label}`} className="absolute inset-0 rounded-full bg-white" transition={{ duration: 0.2, ease: 'easeOut' }} />
+          )}
+          <span className="relative">{text}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Preset time ranges, plus "Custom" with a calendar. */
+function RangeControl({ value, onChange }: { value: StatsRange; onChange: (value: StatsRange) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const custom = typeof value === 'object' ? value : null;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <PillTabs
+        label="Time range"
+        value={typeof value === 'object' ? 'custom' : value}
+        options={[...RANGES, ['custom', custom ? formatRange(custom) : 'Custom']]}
+        onChange={(id) => {
+          setOpen(id === 'custom' && !open);
+          if (id !== 'custom') onChange(id);
+        }}
+      />
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            className="absolute right-0 top-full mt-2 z-50"
+          >
+            <DateRangePicker
+              value={custom}
+              onChange={(next) => {
+                onChange(next);
+                setOpen(false);
+              }}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** Viewing per day, week, month or year with a hover readout. */
+function ActivityChart({ periods, unit, toNow, accent }: { periods: TasteStats['activity']; unit: ActivityUnit; toNow: boolean; accent: string }) {
   const [hover, setHover] = useState<number | null>(null);
-  const max = Math.max(...weeks.map((w) => w.seconds), 1);
-  const fmt = (d: Date) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-  const total = weeks.reduce((n, w) => n + w.seconds, 0);
+  const max = Math.max(...periods.map((w) => w.seconds), 1);
+  const { prefix, current, format } = UNITS[unit];
+  const fmt = (d: Date) => d.toLocaleDateString(undefined, format);
+  const total = periods.reduce((n, w) => n + w.seconds, 0);
   return (
     <div>
       <div className="text-xs text-gray-400 mb-3 h-4">
@@ -94,13 +200,13 @@ function WeeklyChart({ weeks, accent }: { weeks: TasteStats['weeks']; accent: st
           </>
         ) : (
           <>
-            <span className="text-white font-semibold tabular-nums">{formatHours(weeks[hover].seconds)}</span> week of{' '}
-            {fmt(weeks[hover].start)}
+            <span className="text-white font-semibold tabular-nums">{formatHours(periods[hover].seconds)}</span> {prefix}{' '}
+            {fmt(periods[hover].start)}
           </>
         )}
       </div>
       <div className="flex items-end gap-1.5 h-32 border-b border-white/[0.08]" onMouseLeave={() => setHover(null)}>
-        {weeks.map((w, i) => (
+        {periods.map((w, i) => (
           <div key={i} className="flex-1 h-full flex items-end cursor-default" onMouseEnter={() => setHover(i)}>
             <motion.div
               className="w-full rounded-t"
@@ -113,8 +219,8 @@ function WeeklyChart({ weeks, accent }: { weeks: TasteStats['weeks']; accent: st
         ))}
       </div>
       <div className="flex justify-between text-[11px] text-gray-500 mt-1.5">
-        <span>{fmt(weeks[0].start)}</span>
-        <span>This week</span>
+        <span>{fmt(periods[0].start)}</span>
+        {(toNow || periods.length > 1) && <span>{toNow ? current : fmt(periods[periods.length - 1].start)}</span>}
       </div>
     </div>
   );
@@ -458,15 +564,17 @@ export function StatsOverlay({
 }) {
   const history = useWatchHistory(profileId);
   const [filter, setFilter] = useState<StatsFilter>('all');
+  const [range, setRange] = useState<StatsRange>('all');
   const letterboxd = useLetterboxd(profileId);
   const { tick } = useLetterboxdMatching();
   const stats = useMemo(
-    () => buildTasteStats(movies, series, history, filter, letterboxd?.films),
+    () => buildTasteStats(movies, series, history, filter, letterboxd?.films, range),
     // tick: TMDB matches for imported films landed in the cache.
-    [movies, series, history, filter, letterboxd, tick],
+    [movies, series, history, filter, letterboxd, range, tick],
   );
   const accent = accentColor || '#E50914';
   const empty = stats.titles === 0;
+  const showYears = range === 'all' && stats.years.length > 1;
 
   return (
     <motion.div
@@ -476,11 +584,11 @@ export function StatsOverlay({
       transition={{ duration: 0.25, ease: 'easeOut' }}
       className="fixed top-20 left-0 right-0 bottom-0 z-40 bg-[#141414] flex flex-col"
     >
-      <div className="flex items-center justify-between gap-4 px-6 md:px-10 py-4 shrink-0 border-b border-gray-800/50">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-6 md:px-10 py-4 shrink-0 border-b border-gray-800/50">
         <div className="flex items-center gap-3">
           <BarChart3 className="w-5 h-5 text-gray-400" />
           <h2 className="text-lg font-bold text-white">Your stats</h2>
-          {stats.since && (
+          {range === 'all' && stats.since && (
             <span className="text-sm text-gray-500">
               since {stats.since.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
             </span>
@@ -488,25 +596,8 @@ export function StatsOverlay({
         </div>
         <div className="flex items-center gap-3">
           <StatsDataControls profileId={profileId} />
-          <div role="tablist" aria-label="Show stats for" className="flex rounded-full bg-white/[0.06] p-0.5">
-            {([['all', 'All'], ['movies', 'Movies'], ['series', 'Series']] as const).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={filter === value}
-                onClick={() => setFilter(value)}
-                className={`relative px-4 py-1.5 text-sm font-semibold rounded-full transition-colors ${
-                  filter === value ? 'text-black' : 'text-gray-300 hover:text-white'
-                }`}
-              >
-                {filter === value && (
-                  <motion.span layoutId="stats-filter-pill" className="absolute inset-0 rounded-full bg-white" transition={{ duration: 0.2, ease: 'easeOut' }} />
-                )}
-                <span className="relative">{label}</span>
-              </button>
-            ))}
-          </div>
+          <RangeControl value={range} onChange={setRange} />
+          <PillTabs label="Show stats for" value={filter} onChange={setFilter} options={FILTERS} />
           <button type="button" onClick={onClose} className="p-2 rounded-full hover:bg-white/10 transition" aria-label="Close stats">
             <X className="w-5 h-5 text-white" />
           </button>
@@ -522,15 +613,17 @@ export function StatsOverlay({
         {empty ? (
           <div className="h-full flex flex-col items-center justify-center text-center text-gray-400">
             <BarChart3 className="w-10 h-10 mb-3 text-gray-600" />
-            <p className="text-white font-semibold">Nothing to show yet</p>
+            <p className="text-white font-semibold">{range === 'all' ? 'Nothing to show yet' : 'Nothing watched in this period'}</p>
             <p className="text-sm mt-1 max-w-sm">
-              {filter === 'movies'
+              {range !== 'all'
+                ? 'Pick another time range to see more.'
+                : filter === 'movies'
                 ? 'Watch a few films and your movie stats will appear here.'
                 : filter === 'series'
                   ? 'Watch a few episodes and your series stats will appear here.'
                   : 'Watch a few films or episodes and your stats and interests will appear here.'}
             </p>
-            {filter !== 'series' && !letterboxd && (
+            {range === 'all' && filter !== 'series' && !letterboxd && (
               <p className="text-xs mt-3 text-gray-500">Use Letterboxd? Import your diary above to include films you watched elsewhere.</p>
             )}
           </div>
@@ -559,8 +652,18 @@ export function StatsOverlay({
             </div>
 
             <div className="grid lg:grid-cols-2 gap-4">
-              <Section title="Last 12 weeks" hint="Time spent watching each week">
-                <WeeklyChart weeks={stats.weeks} accent={accent} />
+              <Section
+                title={typeof range === 'object' ? formatRange(range) : RANGE_TITLES[range]}
+                hint={`Time spent watching each ${stats.activityUnit}`}
+              >
+                {/* Keyed: a hovered column mustn't outlive a shorter range. */}
+                <ActivityChart
+                  key={typeof range === 'object' ? formatRange(range) : range}
+                  periods={stats.activity}
+                  unit={stats.activityUnit}
+                  toNow={typeof range === 'string'}
+                  accent={accent}
+                />
               </Section>
               <Section title="Most watched" hint="By time spent">
                 <ul className="divide-y divide-white/[0.06]">
@@ -601,14 +704,14 @@ export function StatsOverlay({
               </div>
             </div>
 
-            {(stats.ratings || stats.years.length > 1) && (
+            {(stats.ratings || showYears) && (
               <div className="grid lg:grid-cols-2 gap-4">
                 {stats.ratings && (
                   <Section title="Your ratings" hint="From your Letterboxd ratings">
                     <RatingChart ratings={stats.ratings} accent={accent} />
                   </Section>
                 )}
-                {stats.years.length > 1 && (
+                {showYears && (
                   <Section title="Films per year" hint="Each logged watch, rewatches included">
                     <YearsChart years={stats.years} accent={accent} />
                   </Section>

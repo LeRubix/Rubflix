@@ -404,6 +404,23 @@ function sanitizeImportedEntry(raw: unknown): WatchHistoryEntry | null {
   };
 }
 
+/** Changes made by syncing: entries to drop (by id) and entries to add or replace. */
+export function changeWatchHistory(profileId: string, remove: Set<string>, upsert: unknown[]): void {
+  const byId = new Map(readList(profileId).map((e) => [e.id, e]));
+  for (const id of remove) {
+    const key = byId.get(id)?.thumbnailKey;
+    if (key) void deleteWatchHistoryThumb(key);
+    byId.delete(id);
+  }
+  for (const raw of upsert) {
+    const entry = sanitizeImportedEntry(raw);
+    if (!entry) continue;
+    const mine = byId.get(entry.id);
+    byId.set(entry.id, mine ? { ...entry, path: mine.path, ...(mine.thumbnailKey && { thumbnailKey: mine.thumbnailKey }) } : entry);
+  }
+  writeList(profileId, [...byId.values()].sort((a, b) => Date.parse(b.watchedAt) - Date.parse(a.watchedAt)));
+}
+
 /**
  * Adds entries from an exported file. An entry already here (same id, or the
  * same file watched at the same moment) is skipped, so importing a file twice,

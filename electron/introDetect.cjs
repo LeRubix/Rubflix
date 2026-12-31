@@ -7,6 +7,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const fp = require('./introFingerprint.cjs');
 const crypto = require('crypto');
 const { app, utilityProcess } = require('electron');
 
@@ -219,4 +220,45 @@ function stop() {
   if (worker) worker.kill();
 }
 
-module.exports = { getIntro, stop };
+/** Bytes used by stored results and fingerprints. */
+function cacheSize() {
+  let total = 0;
+  try { total += fs.statSync(resultsFile()).size; } catch { /* none */ }
+  try {
+    for (const f of fs.readdirSync(printDir())) {
+      try { total += fs.statSync(path.join(printDir(), f)).size; } catch { /* gone */ }
+    }
+  } catch { /* none */ }
+  return total;
+}
+
+/** Drops results and fingerprints of files that aren't in `keepPaths` (or have changed). */
+function prune(keepPaths) {
+  const keepKeys = new Set();
+  const keepPrints = new Set();
+  for (const file of keepPaths) {
+    const key = fileKey(file);
+    if (!key) continue;
+    keepKeys.add(key);
+    try { keepPrints.add(fp.printFileName(file, SEARCH_SECONDS)); } catch { /* unreadable */ }
+  }
+  const items = loadResults();
+  let changed = false;
+  for (const key of Object.keys(items)) {
+    if (!keepKeys.has(key)) { delete items[key]; changed = true; }
+  }
+  if (changed) saveResults();
+  try {
+    for (const f of fs.readdirSync(printDir())) {
+      if (!keepPrints.has(f)) fs.rmSync(path.join(printDir(), f), { force: true });
+    }
+  } catch { /* none */ }
+}
+
+function clearAll() {
+  results = {};
+  try { fs.rmSync(resultsFile(), { force: true }); } catch { /* none */ }
+  try { fs.rmSync(printDir(), { recursive: true, force: true }); } catch { /* none */ }
+}
+
+module.exports = { getIntro, stop, cacheSize, prune, clearAll };

@@ -1,5 +1,6 @@
-const { app, BrowserWindow, ipcMain, protocol, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, net, powerSaveBlocker, protocol, screen } = require('electron');
 const path = require('path');
+const crypto = require('crypto');
 const fs = require('fs');
 const { MpvController } = require('./mpvController.cjs');
 const { probeMediaAudio, probeMediaDuration, probeMediaFormat, probeTracks, findSubtitleFiles } = require('./mediaUtils.cjs');
@@ -13,6 +14,7 @@ const appIcon = require('./appIcon.cjs');
 const appUpdater = require('./appUpdater.cjs');
 const { discordRpc } = require('./discordRpc.cjs');
 const { searchOnline } = require('./onlineSearch.cjs');
+const { createNetwork } = require('./network/network.cjs');
 
 const isDev = !app.isPackaged;
 
@@ -36,6 +38,131 @@ function applyAppIcon(variant) {
   mainWindow.setIcon(image);
   return true;
 }
+
+// --- Local network: phone remote and other PCs (see network/network.cjs) ----------
+let network = null;
+const isPeerPath = (p) => typeof p === 'string' && p.startsWith('kudflix-peer://');
+/** What a player or probe can open for a library path. */
+const resolveMedia = (p) => (isPeerPath(p) ? network.resolvePath(p) : p);
+
+/** Asks the library UI something and waits for its answer (null when it can't). */
+const asked = new Map();
+let askId = 0;
+function askRenderer(kind, payload) {
+  return new Promise((resolve) => {
+    const id = ++askId;
+    const timer = setTimeout(() => settle(null), 30000);
+    const settle = (value) => {
+      clearTimeout(timer);
+      asked.delete(id);
+      resolve(value ?? null);
+    };
+    asked.set(id, settle);
+    sendToRenderer('network-ask', { id, kind, payload });
+  });
+}
+ipcMain.handle('network-answer', (_event, id, value) => { asked.get(id)?.(value); });
+
+/** What phones show about the player. */
+function remotePlayerState() {
+  const s = mpvController.getState();
+  if (!playerSession) return { playing: null, time: 0 };
+  const label = (t, i) => [t.lang?.toUpperCase(), t.title].filter(Boolean).join(' · ') || `Track ${i + 1}`;
+  const tracks = (type) => s.tracks.filter((t) => t.type === type).map((t, i) => ({ id: t.id, label: label(t, i), selected: !!t.selected }));
+  const { title, subtitle, thumbnail, prev, next } = playerSession;
+  return {
+    playing: { title, subtitle, art: /^https:/.test(thumbnail || '') ? thumbnail : undefined, prev: !!prev, next: !!next },
+    pause: s.pause, time: s.timePos, duration: s.duration, volume: s.volume, mute: s.mute,
+    audio: tracks('audio'), subtitles: tracks('sub'),
+  };
+}
+
+const num = (v) => typeof v === 'number' && Number.isFinite(v);
+const REMOTE_COMMANDS = {
+  toggle: () => true, prev: () => true, next: () => true, fullscreen: () => true, stop: () => true,
+  seek: (v) => num(v) && Math.abs(v) <= 600,
+  seekTo: (v) => num(v) && v >= 0,
+  volume: (v) => num(v) && v >= 0 && v <= 100,
+  mute: (v) => typeof v === 'boolean',
+  audio: (v) => Number.isInteger(v),
+  subtitle: (v) => v === null || Number.isInteger(v),
+};
+
+function startNetwork() {
+  let blocker = null;
+  let changedTimer = null;
+  network = createNetwork({
+    dir: app.getPath('userData'),
+    tempDir: path.join(app.getPath('temp'), 'kudflix-subs'),
+    seal: openSubtitles.encrypt,
+    unseal: openSubtitles.decrypt,
+    changed() {
+      changedTimer ??= setTimeout(() => {
+        changedTimer = null;
+        sendToRenderer('network-changed', network.status());
+      }, 50);
+    },
+    ask: askRenderer,
+    // Through the player page, so its volume slider, saved tracks etc. stay right.
+    command: async (action, value) => {
+      if (!playerSession || !Object.hasOwn(REMOTE_COMMANDS, action) || !REMOTE_COMMANDS[action](value)) return;
+      sendToRenderer('player-remote-command', { action, value });
+    },
+    play: async (target) => {
+      if ((await askRenderer('play', { path: target })) !== true) return false;
+      if (mainWindow?.isMinimized()) mainWindow.restore();
+      return true;
+    },
+    playerState: remotePlayerState,
+    subtitles: async (target) => findSubtitleFiles(target),
+    nudge: (peerId) => sendToRenderer('network-nudge', peerId),
+    // Don't let this PC fall asleep while another one is watching from it.
+    streaming(active) {
+      if (active) blocker ??= powerSaveBlocker.start('prevent-app-suspension');
+      else if (blocker !== null) {
+        powerSaveBlocker.stop(blocker);
+        blocker = null;
+      }
+    },
+  });
+  void network.start();
+}
+
+ipcMain.handle('network-status', () => network?.status() ?? null);
+const NETWORK_CALLS = new Set([
+  'setEnabled', 'setName', 'newPhoneCode', 'cancelPhoneCode', 'removePhone', 'openPairing', 'closePairing', 'findPcs',
+  'pairWith', 'confirmPairing', 'setPeer', 'removePeer', 'setLibrary', 'fetchLibrary', 'sync', 'nudge', 'checkPeers', 'forgetAll',
+]);
+ipcMain.handle('network-call', async (_event, method, ...args) => {
+  try {
+    if (!network || !NETWORK_CALLS.has(method)) throw new Error('Not available');
+    const value = await network[method](...args);
+    if (method === 'removePeer') await fs.promises.rm(syncBaseFile(args[0]), { force: true });
+    if (method === 'forgetAll') await fs.promises.rm(path.join(app.getPath('userData'), 'sync'), { recursive: true, force: true });
+    return { ok: true, value };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Something went wrong' };
+  }
+});
+
+// What both PCs had after their last sync, one file per PC: tells an edit from a deletion.
+const syncBaseFile = (peerId) => {
+  if (!/^[\w-]{8,64}$/.test(peerId)) throw new Error('Bad id');
+  return path.join(app.getPath('userData'), 'sync', `${peerId}.json`);
+};
+ipcMain.handle('sync-base-get', async (_event, peerId) => {
+  try {
+    return JSON.parse(await fs.promises.readFile(syncBaseFile(peerId), 'utf8'));
+  } catch {
+    return null; // first sync, or unreadable: the merge then only adds
+  }
+});
+ipcMain.handle('sync-base-set', async (_event, peerId, base) => {
+  const file = syncBaseFile(peerId);
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  await fs.promises.writeFile(`${file}.tmp`, JSON.stringify(base));
+  await fs.promises.rename(`${file}.tmp`, file);
+});
 
 const libraryWatcher = new LibraryWatcher(
   () => {
@@ -171,7 +298,11 @@ mpvController.onStateChange = (state) => {
   if (playerSession) {
     discordRpc.updatePlayback(playerSession, state);
   }
+  network?.playerChanged();
 };
+
+// Downloaded artwork: least recently used goes first past this (Chromium's own limit is far higher).
+app.commandLine.appendSwitch('disk-cache-size', String(150 * 1024 * 1024));
 
 // Allow unmuted autoplay
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -192,6 +323,7 @@ async function exitPlayer(payload) {
   exiting = true;
   try {
     playerSession = null;
+    network?.playerChanged();
     discordRpc.clear();
     thumbnailer?.stop();
     await mpvController.close();
@@ -294,6 +426,7 @@ app.on('before-quit', () => {
   thumbnailer?.stop();
   mpvController.close();
   libraryWatcher.stop();
+  network?.stop();
 });
 
 app.whenReady().then(() => {
@@ -311,6 +444,7 @@ app.whenReady().then(() => {
 
   discordRpc.init();
   createWindow();
+  startNetwork();
 
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -374,6 +508,64 @@ function ensureAvatarsDir() {
 }
 
 ipcMain.handle('get-app-version', () => app.getVersion());
+// --- Cache management ---------------------------------------------------------
+function dirSize(dir) {
+  let total = 0;
+  const walk = (d) => {
+    let entries = [];
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else { try { total += fs.statSync(p).size; } catch { /* gone */ } }
+    }
+  };
+  walk(dir);
+  return total;
+}
+const codeCacheDir = () => path.join(app.getPath('userData'), 'Code Cache');
+const shaderCacheDir = () => path.join(app.getPath('userData'), 'mpv-cache');
+
+ipcMain.handle('cache-info', async () => {
+  const ses = mainWindow?.webContents.session;
+  return {
+    web: ses ? await ses.getCacheSize() : 0,
+    code: dirSize(codeCacheDir()),
+    intro: introDetect.cacheSize(),
+    shaders: dirSize(shaderCacheDir()),
+  };
+});
+ipcMain.handle('cache-prune', async (_event, keepPaths, keepArtwork) => {
+  if (!Array.isArray(keepPaths)) return false;
+  introDetect.prune(keepPaths.filter((p) => typeof p === 'string'));
+  if (Array.isArray(keepArtwork)) {
+    const keep = new Set(keepArtwork);
+    for (const f of await fs.promises.readdir(artworkDir()).catch(() => [])) {
+      if (!keep.has(f)) await fs.promises.rm(path.join(artworkDir(), f), { force: true });
+    }
+  }
+  // Chromium can't say which title a download belongs to, so drop them all; what's
+  // still in the library downloads again when shown. Offline, keep the artwork.
+  const ses = mainWindow?.webContents.session;
+  if (ses) {
+    if (net.isOnline()) await ses.clearCache();
+    await ses.clearCodeCaches({});
+  }
+  return true;
+});
+ipcMain.handle('cache-clear-all', async () => {
+  const ses = mainWindow?.webContents.session;
+  if (ses) {
+    await ses.clearCache();
+    await ses.clearCodeCaches({});
+  }
+  introDetect.clearAll();
+  try {
+    for (const f of fs.readdirSync(shaderCacheDir())) fs.rmSync(path.join(shaderCacheDir(), f), { force: true, recursive: true });
+  } catch { /* none */ }
+  return true;
+});
+
 ipcMain.handle('app-update-download', async (event, version) => {
   try {
     await appUpdater.downloadUpdate(version, (p) => {
@@ -422,6 +614,43 @@ ipcMain.handle('cache-profile-image', async () => {
   fs.copyFileSync(sourcePath, destPath);
 
   return `file:///${destPath.replace(/\\/g, '/')}`;
+});
+
+// --- Custom artwork: one resized copy per image, named by its content -----------
+const artworkDir = () => path.join(app.getPath('userData'), 'artwork');
+const ARTWORK_MAX_DOWNLOAD = 30 * 1024 * 1024;
+
+ipcMain.handle('artwork-download', async (_event, url) => {
+  let parsed;
+  try { parsed = new URL(String(url)); } catch { return { ok: false, error: "That isn't a valid link." }; }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return { ok: false, error: 'Use a link that starts with https://.' };
+  try {
+    const res = await net.fetch(parsed.href, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) });
+    if (!res.ok) return { ok: false, error: `The site refused the download (error ${res.status}).` };
+    const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!type.startsWith('image/') && type !== 'application/octet-stream') {
+      return { ok: false, error: "That link opens a page, not an image. Copy the image's own address." };
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of res.body) {
+      size += chunk.length;
+      if (size > ARTWORK_MAX_DOWNLOAD) return { ok: false, error: 'That image is over 30 MB.' };
+      chunks.push(chunk);
+    }
+    return { ok: true, bytes: Buffer.concat(chunks), type };
+  } catch (err) {
+    return { ok: false, error: err?.name === 'TimeoutError' ? 'The download took too long.' : "Couldn't download that image." };
+  }
+});
+
+ipcMain.handle('artwork-save', async (_event, bytes) => {
+  const data = Buffer.from(bytes);
+  if (data.length > 20 * 1024 * 1024 || data.toString('latin1', 0, 4) !== 'RIFF' || data.toString('latin1', 8, 12) !== 'WEBP') return null;
+  const file = path.join(artworkDir(), `${crypto.createHash('sha256').update(data).digest('hex').slice(0, 32)}.webp`);
+  await fs.promises.mkdir(artworkDir(), { recursive: true });
+  if (!fs.existsSync(file)) await fs.promises.writeFile(file, data);
+  return toFileUrl(file);
 });
 
 ipcMain.handle('select-wallpaper-image', async () => {
@@ -654,7 +883,7 @@ ipcMain.handle('play-in-external-player', async (event, playerPath, videoPath) =
   const { execFile } = require('child_process');
   
   // Custom arguments for VLC and PotPlayer to make them borderless/fullscreen
-  let args = [videoPath];
+  let args = [resolveMedia(videoPath)];
   const playerLower = playerPath.toLowerCase();
   
   if (playerLower.includes('vlc.exe')) {
@@ -677,23 +906,23 @@ ipcMain.handle('play-in-external-player', async (event, playerPath, videoPath) =
 
 // Probe audio codec via ffprobe
 ipcMain.handle('probe-media', async (event, videoPath) => {
-  return probeMediaAudio(videoPath);
+  return probeMediaAudio(resolveMedia(videoPath));
 });
 
-ipcMain.handle('probe-media-format', async (_event, videoPath) => probeMediaFormat(videoPath));
+ipcMain.handle('probe-media-format', async (_event, videoPath) => probeMediaFormat(resolveMedia(videoPath)));
 
 ipcMain.handle('probe-media-duration', async (event, videoPath) => {
-  return probeMediaDuration(videoPath);
+  return probeMediaDuration(resolveMedia(videoPath));
 });
 
 // Probe all audio and subtitle tracks
 ipcMain.handle('probe-tracks', async (event, videoPath) => {
-  return probeTracks(videoPath);
+  return probeTracks(resolveMedia(videoPath));
 });
 
 // Find external subtitle files matching a video
 ipcMain.handle('find-subtitle-files', async (event, videoPath) => {
-  return findSubtitleFiles(videoPath);
+  return isPeerPath(videoPath) ? network.peerSubtitles(videoPath) : findSubtitleFiles(videoPath);
 });
 
 // Native subtitle file picker
@@ -800,6 +1029,7 @@ ipcMain.handle('player-start', async (event, session) => {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
   playerSession = session;
   discordRpc.updatePlayback(session, mpvController.getState());
+  network?.playerChanged();
   sendToRenderer('player-session', session);
   return { ok: true };
 });
@@ -831,12 +1061,13 @@ ipcMain.handle('player-thumbnail', async (_event, time) => thumbnailer?.request(
 
 ipcMain.handle('player-open', async (event, filePath, options) => {
   try {
-    await mpvController.open(getVideoHwnd(), filePath, options || {});
+    const source = resolveMedia(filePath);
+    await mpvController.open(getVideoHwnd(), source, options || {});
     if (options?.scrubPreviews === false) {
       thumbnailer?.stop();
     } else {
       thumbnailer ??= new Thumbnailer();
-      thumbnailer.start(filePath);
+      thumbnailer.start(source);
     }
     return { ok: true, state: mpvController.getState() };
   } catch (err) {

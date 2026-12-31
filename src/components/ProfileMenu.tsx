@@ -5,13 +5,15 @@ import { BarChart3, History, Users } from 'lucide-react';
 interface Props {
   avatar: string;
   name?: string;
+  /** The profile's colour, shown as a border on hover. */
+  color?: string;
   onHistory: () => void;
   onStats: () => void;
   onSwitchProfile: () => void;
 }
 
-/** Avatar button with a dropdown: History, Stats, Switch profile. */
-export function ProfileMenu({ avatar, name, onHistory, onStats, onSwitchProfile }: Props) {
+/** Avatar button with a dropdown: History, Stats, Switch Profile. */
+export function ProfileMenu({ avatar, name, color, onHistory, onStats, onSwitchProfile }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -39,7 +41,7 @@ export function ProfileMenu({ avatar, name, onHistory, onStats, onSwitchProfile 
   const items = [
     { label: 'History', icon: History, onClick: choose(onHistory) },
     { label: 'Stats', icon: BarChart3, onClick: choose(onStats) },
-    { label: 'Switch profile', icon: Users, onClick: choose(onSwitchProfile) },
+    { label: 'Switch Profile', icon: Users, onClick: choose(onSwitchProfile) },
   ];
 
   return (
@@ -47,12 +49,17 @@ export function ProfileMenu({ avatar, name, onHistory, onStats, onSwitchProfile 
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className={`p-1 rounded transition ${open ? 'bg-white/10' : 'hover:bg-white/10'}`}
+        className={`group/avatar p-1 rounded transition ${open ? 'bg-white/10' : 'hover:bg-white/10'}`}
         aria-label="Profile menu"
         aria-haspopup="menu"
         aria-expanded={open}
       >
-        <img src={avatar} className="w-8 h-8 rounded object-cover border border-gray-700" alt="Profile" />
+        <img
+          src={avatar}
+          className={`w-10 h-10 rounded-md object-cover border-2 transition-colors ${open ? 'border-[var(--profile-color)]' : 'border-transparent group-hover/avatar:border-[var(--profile-color)]'}`}
+          style={{ '--profile-color': color || '#ffffff' } as React.CSSProperties}
+          alt="Profile"
+        />
       </button>
 
       <AnimatePresence>

@@ -1,8 +1,7 @@
 import { getCachedDuration, setCachedDuration } from './mediaCache';
-import { getCachedMedia, setCachedMedia } from './thumbnailCache';
+import { encodeThumbnail, getCachedMedia, setCachedMedia } from './thumbnailCache';
 import { isEnrichCancelled, clearEnrichCancel } from './enrichCancel';
 
-const MAX_THUMB_WIDTH = 1280;
 const THUMB_TIMEOUT_MS = 12000;
 
 const activeVideos = new Map<string, HTMLVideoElement>();
@@ -116,21 +115,7 @@ export async function generateVideoThumbnail(
         return;
       }
       try {
-        const scale = video.videoWidth > MAX_THUMB_WIDTH ? MAX_THUMB_WIDTH / video.videoWidth : 1;
-        const w = Math.max(1, Math.round(video.videoWidth * scale));
-        const h = Math.max(1, Math.round(video.videoHeight * scale));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, w, h);
-          finish({ thumbnail: canvas.toDataURL('image/jpeg', 0.82), duration: video.duration || 0 });
-        } else {
-          finish({ thumbnail: null, duration: video.duration || 0 });
-        }
+        finish({ thumbnail: encodeThumbnail(video, video.videoWidth, video.videoHeight), duration: video.duration || 0 });
       } catch {
         finish({ thumbnail: null, duration: video.duration || 0 });
       }

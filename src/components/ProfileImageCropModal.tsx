@@ -3,14 +3,29 @@ import Cropper, { type Area } from 'react-easy-crop';
 import { X, ZoomIn } from 'lucide-react';
 import { cropImageToJpegDataUrl } from '../utils/profileImageCrop';
 
-export function ProfileImageCropModal({
-  imageSrc,
-  onCancel,
-  onApply,
-}: {
+export function ProfileImageCropModal({ imageSrc, onCancel, onApply }: {
   imageSrc: string;
   onCancel: () => void;
   onApply: (jpegDataUrl: string) => void | Promise<void>;
+}) {
+  return (
+    <ImageCropModal
+      title="Crop profile photo"
+      imageSrc={imageSrc}
+      aspect={1}
+      onCancel={onCancel}
+      onApply={async (area) => onApply(await cropImageToJpegDataUrl(imageSrc, area))}
+    />
+  );
+}
+
+export function ImageCropModal({ title, imageSrc, aspect, onCancel, onApply }: {
+  title: string;
+  imageSrc: string;
+  /** width / height */
+  aspect: number;
+  onCancel: () => void;
+  onApply: (area: Area) => void | Promise<void>;
 }) {
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -23,28 +38,29 @@ export function ProfileImageCropModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
+      if (e.key !== 'Escape') return;
+      e.preventDefault(); // only this, not what's under it
+      onCancel();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onCancel]);
 
   const handleApply = async () => {
     if (!croppedAreaPixels || saving) return;
     setSaving(true);
     try {
-      const dataUrl = await cropImageToJpegDataUrl(imageSrc, croppedAreaPixels);
-      await onApply(dataUrl);
+      await onApply(croppedAreaPixels);
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[500] flex items-center justify-center bg-black/90 p-4" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+    <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[500] flex items-center justify-center bg-black/90 p-4" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
       <div className="w-full max-w-lg bg-[#181818] rounded-xl border border-gray-700 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800">
-          <h2 className="text-lg font-bold text-white">Crop profile photo</h2>
+          <h2 className="text-lg font-bold text-white">{title}</h2>
           <button
             type="button"
             onClick={onCancel}
@@ -55,12 +71,16 @@ export function ProfileImageCropModal({
           </button>
         </div>
 
-        <div className="relative h-72 sm:h-80 bg-black">
+        {/* The cropper measures screen pixels, so it opts out of the interface zoom. */}
+        <div
+          className="relative bg-black"
+          style={{ zoom: 'calc(1 / var(--ui-zoom))', height: 'calc(20rem * var(--ui-zoom))' }}
+        >
           <Cropper
             image={imageSrc}
             crop={crop}
             zoom={zoom}
-            aspect={1}
+            aspect={aspect}
             cropShape="rect"
             showGrid
             onCropChange={setCrop}

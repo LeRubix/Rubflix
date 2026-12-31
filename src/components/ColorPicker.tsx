@@ -140,3 +140,63 @@ export function HexInput({ value, onChange, className = '' }: { value: string; o
     />
   );
 }
+
+/** The smiley avatars' colours: good matches for a profile's colour. */
+export const PROFILE_COLORS = ['#2F6FED', '#E5303A', '#F5B921', '#2BB673', '#8E4EE0', '#F2762E', '#17B7B0', '#E84393', '#6B7A90'];
+
+/** Colour swatches, a custom-colour toggle and a hex field, with the full picker underneath when custom is open. */
+export function SwatchColorPicker({
+  value,
+  onChange,
+  swatches = PROFILE_COLORS,
+  offsetClass = 'ring-offset-[#141414]',
+}: {
+  value: string;
+  onChange: (hex: string) => void;
+  swatches?: string[];
+  /** Ring offset colour matching the background behind the swatches. */
+  offsetClass?: string;
+}) {
+  const isPreset = swatches.some((c) => c.toLowerCase() === value.toLowerCase());
+  const [custom, setCustom] = useState(false);
+  const ring = `ring-2 ring-white ring-offset-2 ${offsetClass}`;
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {swatches.map((color) => {
+          const selected = color.toLowerCase() === value.toLowerCase();
+          return (
+            <button
+              key={color}
+              type="button"
+              onClick={() => onChange(color)}
+              aria-label={color}
+              className={`w-7 h-7 rounded-full flex items-center justify-center transition ${selected ? ring : 'hover:scale-110'}`}
+              style={{ backgroundColor: color }}
+            >
+              {selected && (
+                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M20 6 9 17l-5-5" />
+                </svg>
+              )}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          title="Custom colour"
+          aria-expanded={custom}
+          onClick={() => setCustom((v) => !v)}
+          className={`w-7 h-7 rounded-full transition hover:scale-110 ${custom || !isPreset ? ring : ''}`}
+          style={{ background: 'conic-gradient(#f43f5e, #f59e0b, #84cc16, #06b6d4, #6366f1, #d946ef, #f43f5e)' }}
+        />
+        <HexInput
+          value={value}
+          onChange={onChange}
+          className="bg-black/40 border border-white/15 rounded px-3 py-1.5 text-sm text-white outline-none focus:border-white/60 transition w-[5.5rem] ml-1 text-center"
+        />
+      </div>
+      {custom && <ColorPickerPanel value={value} onChange={onChange} />}
+    </div>
+  );
+}

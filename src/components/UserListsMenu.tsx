@@ -126,17 +126,19 @@ const POPOVER_EST_HEIGHT = 300;
 const POPOVER_WIDTH = 280;
 const VIEWPORT_PAD = 12;
 
-function computePopoverPosition(anchor: DOMRect, preferAbove: boolean) {
+function computePopoverPosition(anchor: DOMRect, preferAbove: boolean, width: number) {
+  const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-zoom')) || 1;
+  const estHeight = POPOVER_EST_HEIGHT * zoom;
   let placeAbove = preferAbove;
-  if (preferAbove && anchor.top < POPOVER_EST_HEIGHT + VIEWPORT_PAD) {
+  if (preferAbove && anchor.top < estHeight + VIEWPORT_PAD) {
     placeAbove = false;
   }
-  if (!placeAbove && anchor.bottom + POPOVER_EST_HEIGHT > window.innerHeight - VIEWPORT_PAD) {
+  if (!placeAbove && anchor.bottom + estHeight > window.innerHeight - VIEWPORT_PAD) {
     placeAbove = true;
   }
 
   let left = anchor.left;
-  left = Math.max(VIEWPORT_PAD, Math.min(left, window.innerWidth - POPOVER_WIDTH - VIEWPORT_PAD));
+  left = Math.max(VIEWPORT_PAD, Math.min(left, window.innerWidth - width * zoom - VIEWPORT_PAD));
 
   if (placeAbove) {
     return { left, top: anchor.top - 8, transform: 'translateY(-100%)' as const };
@@ -144,15 +146,34 @@ function computePopoverPosition(anchor: DOMRect, preferAbove: boolean) {
   return { left, top: anchor.bottom + 8, transform: undefined };
 }
 
-function PortalPopover({
+/**
+ * Hover cards' popovers go away with the pointer. They're React children, so moving
+ * onto one isn't leaving; the delay covers the gap between it and its button.
+ */
+export function useCloseOnLeave(enabled: boolean, close: () => void) {
+  const timer = useRef<number | undefined>(undefined);
+  const cancel = () => window.clearTimeout(timer.current);
+  return {
+    onMouseEnter: cancel,
+    onMouseLeave: () => {
+      cancel();
+      if (enabled) timer.current = window.setTimeout(close, 300);
+    },
+  };
+}
+
+export function PortalPopover({
   anchorRef,
   popoverRef,
   placement,
+  width = POPOVER_WIDTH,
   children,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   popoverRef: RefObject<HTMLDivElement | null>;
   placement: 'above' | 'below';
+  /** Content width at 100%, to keep it inside the window. */
+  width?: number;
   children: React.ReactNode;
 }) {
   const [pos, setPos] = useState<{ left: number; top: number; transform?: string } | null>(null);
@@ -161,7 +182,7 @@ function PortalPopover({
     const el = anchorRef.current;
     if (!el) return;
     const update = () => {
-      setPos(computePopoverPosition(el.getBoundingClientRect(), placement === 'above'));
+      setPos(computePopoverPosition(el.getBoundingClientRect(), placement === 'above', width));
     };
     update();
     window.addEventListener('scroll', update, true);
@@ -170,7 +191,7 @@ function PortalPopover({
       window.removeEventListener('scroll', update, true);
       window.removeEventListener('resize', update);
     };
-  }, [anchorRef, placement]);
+  }, [anchorRef, placement, width]);
 
   if (!pos) return null;
 
@@ -182,7 +203,7 @@ function PortalPopover({
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
     >
-      {children}
+      <div style={{ zoom: 'var(--ui-zoom)' }}>{children}</div>
     </div>,
     document.body,
   );
@@ -231,6 +252,11 @@ export function UserListsMenu({
     return () => document.removeEventListener('mousedown', onDoc);
   }, [open]);
 
+  const leaveHandlers = useCloseOnLeave(variant === 'icon' && open, () => {
+    // Don't lose a list name that's being typed.
+    if (!popoverRef.current?.querySelector('input')) setOpenState(false);
+  });
+
   const inAny = matching.some((l) => isInList(profileId, l.id, itemPath));
   const placement = variant === 'icon' ? 'above' : 'below';
   const compact = variant === 'icon';
@@ -253,7 +279,7 @@ export function UserListsMenu({
   );
 
   return (
-    <div className={`relative ${className}`} ref={rootRef}>
+    <div className={`relative ${className}`} ref={rootRef} {...leaveHandlers}>
       {variant === 'icon' ? (
         <button
           ref={buttonRef}

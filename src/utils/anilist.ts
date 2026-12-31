@@ -144,6 +144,30 @@ export async function fetchAniListById(id: number): Promise<TMDBResult | null> {
   return promise;
 }
 
+/** Several AniList matches to choose from. */
+export async function searchAniListTitles(
+  by: { query: string } | { id: string },
+): Promise<{ id: number; title: string; year: string; poster: string | null }[]> {
+  const res = await fetch(ANILIST_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      query: `query ($search: String, $id: Int) { Page(perPage: 15) { media(search: $search, id: $id, type: ANIME) {
+        id title { english romaji } startDate { year } coverImage { medium } } } }`,
+      variables: 'id' in by ? { id: Number(by.id) } : { search: by.query },
+    }),
+  });
+  if (!res.ok) throw new Error(`AniList ${res.status}`);
+  const data = await res.json();
+  type Media = { id: number; title: { english?: string; romaji?: string }; startDate?: { year?: number }; coverImage?: { medium?: string } };
+  return ((data?.data?.Page?.media ?? []) as Media[]).map((x) => ({
+    id: x.id,
+    title: x.title.english || x.title.romaji || '',
+    year: x.startDate?.year ? String(x.startDate.year) : '',
+    poster: x.coverImage?.medium ?? null,
+  }));
+}
+
 export async function searchAniList(rawTitle: string): Promise<TMDBResult | null> {
   const query = cleanAnimeQuery(rawTitle);
   if (!query) return null;

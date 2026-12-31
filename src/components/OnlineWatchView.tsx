@@ -214,7 +214,7 @@ export function OnlineWatchView({ onPlayVideo, accentColor }: OnlineWatchViewPro
         </div>
       ) : loading && results.length === 0 ? (
         /* Shimmer Loading Skeletons */
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
+        <div className="card-grid [--cols:5] gap-6">
           {Array.from({ length: 10 }).map((_, idx) => (
             <div
               key={idx}
@@ -247,7 +247,7 @@ export function OnlineWatchView({ onPlayVideo, accentColor }: OnlineWatchViewPro
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
+          <div className="card-grid [--cols:5] gap-6">
             {results.map((video) => {
               const durationStr = formatDuration(video.duration);
               const viewsStr = formatViews(video.viewCount);

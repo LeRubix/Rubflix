@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect } from 'react';
 import { findSeriesResumeEpisode, loadLastWatched } from './utils/seriesResume';
 import {
   enrichLibraryInBackground,
@@ -24,6 +24,7 @@ import { getAdjacentEpisodes, getSeasonEpisodes } from './utils/episodeNavigatio
 import { resolveEpisodeNumbers, parseEpisodeFromText } from './utils/episodeParsing';
 import { getShowSkipSettings } from './utils/showSkip';
 import { loadSettings, saveSettings, uiZoom } from './utils/settings';
+import { DevicesIntro } from './components/DevicesIntro';
 import { StartupScreen } from './components/StartupScreen';
 import { ProfilesScreen } from './components/ProfilesScreen';
 import { ProfileMenu } from './components/ProfileMenu';
@@ -66,12 +67,17 @@ import {
   dismissUpdateNotice,
   isUpdateNoticeDismissed,
   scheduleAppUpdateCheck,
+  checkForAppUpdate,
   type AppUpdateInfo,
 } from './utils/appUpdate';
 import { UpdateAvailableNotice } from './components/UpdateAvailableNotice';
+import { getAudioCodec } from './utils/mediaProbe';
+import { isBrowserSupportedAudio } from './utils/audioCodecs';
 import { resolveAppVersion } from './utils/appVersion';
 import { useUserLists } from './hooks/useUserLists';
+import { DEFAULT_SORT_DIR, sortVideos } from './utils/sorting';
 import { pruneLists, resolveListVideos } from './utils/userLists';
+import type { CatalogFilters } from './utils/catalogFilters';
 import { ManageListsModal } from './components/ManageListsModal';
 import { WatchHistoryOverlay } from './components/WatchHistoryOverlay';
 import { cancelEnrich } from './utils/enrichCancel';
@@ -80,6 +86,8 @@ import { appendWatchHistory, episodeCodeFromFile } from './utils/watchHistory';
 import { takePlayback } from './utils/playbackTracker';
 import { buildRecommendations } from './utils/recommendations';
 import { useWatchHistory } from './hooks/useWatchHistory';
+import { useNetworkLibrary, useNetworkStatus, useRemoteLibraries } from './hooks/useNetwork';
+import { mergeRemoteFiles, videoSrc } from './utils/networkLibrary';
 
 /** Writes the watch-history entry for a file the player has just left. */
 function logPlayback(profileId: string, video: LocalFile, exit: PlayerExitPayload | null) {
@@ -123,7 +131,10 @@ export default function App() {
   
   const [activeTab, setActiveTab] = useState<'home' | 'tv' | 'movies' | 'online'>('home');
 
-  const [files, setFiles] = useState<LocalFile[]>([]);
+  /** This PC's own files. `files` also has the titles only paired PCs have. */
+  const [localFiles, setFiles] = useState<LocalFile[]>([]);
+  const network = useNetworkStatus();
+  const { files: remoteFiles, complete: remoteComplete } = useRemoteLibraries(network);
   const [loading, setLoading] = useState(false);
   const [librarySyncing, setLibrarySyncing] = useState(false);
   const [playingVideo, setPlayingVideo] = useState<LocalFile | null>(null);
@@ -135,8 +146,15 @@ export default function App() {
   // Settings State
   const [showSettings, setShowSettings] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  /** Filters the search opens with, from an info page; `id` remounts an open search. */
+  const [searchPreset, setSearchPreset] = useState<{ id: number; filters: Partial<CatalogFilters> } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [devicesIntroSeen, setDevicesIntroSeen] = useState(() => localStorage.getItem('kudflix_devices_intro_seen') === '1');
+  const dismissDevicesIntro = () => {
+    localStorage.setItem('kudflix_devices_intro_seen', '1');
+    setDevicesIntroSeen(true);
+  };
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('library');
   const [settings, setSettings] = useState(loadSettings);
   const hasWallpaper = Boolean(settings.wallpaperPath);
@@ -146,11 +164,12 @@ export default function App() {
   const tmdbPrefetchGenRef = useRef(0);
   const prevTmdbKeyRef = useRef(settings.customTmdbApiKey);
   const activeProfileRef = useRef(activeProfile);
-  const filesRef = useRef(files);
   activeProfileRef.current = activeProfile;
-  filesRef.current = files;
+  const filesRef = useRef<LocalFile[]>([]);
   const [progresses, setProgresses] = useState<Record<string, number>>({});
   const [overrideTick, setOverrideTick] = useState(0);
+  const files = useMemo(() => mergeRemoteFiles(localFiles, remoteFiles), [localFiles, remoteFiles, overrideTick]);
+  filesRef.current = files;
   const [watchedTick, setWatchedTick] = useState(0);
   const [tmdbCacheTick, setTmdbCacheTick] = useState(0);
   const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateInfo | null>(null);
@@ -171,6 +190,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  const checkUpdatesNow = useCallback(async () => {
+    const version = await resolveAppVersion();
+    const info = await checkForAppUpdate(version, true);
+    setAppUpdateInfo(info);
+    return info;
   }, []);
 
   const showUpdateNotice =
@@ -220,7 +246,7 @@ export default function App() {
     if (paths.size === 0) return;
 
     const queue = filesRef.current
-      .filter((f) => f.category && paths.has(f.path) && (!f.thumbnail || !f.duration))
+      .filter((f) => !f.streamUrl && f.category && paths.has(f.path) && (!f.thumbnail || !f.duration))
       .map((f) => ({
         file: {
           name: f.name,
@@ -329,7 +355,7 @@ export default function App() {
       },
       file.category,
     );
-    const { tmdbDisabled: _removed, ...rest } = file;
+    const { tmdbDisabled: _removed, art: _art, ...rest } = file;
     return applyMediaOverride({ ...rest, meta });
   };
 
@@ -343,7 +369,7 @@ export default function App() {
     setFiles((prev) =>
       prev.map((f) => {
         if (f.path !== path) return f;
-        const updated = applyMediaOverride(f);
+        const updated = refreshVideoFromLibrary(f);
         invalidateTmdbForVideo(updated, prevLookup);
         return updated;
       }),
@@ -525,7 +551,7 @@ export default function App() {
     const { outroSkipSeconds, intro: introOverride } = getShowSkipSettings(video);
     // Skip Intro is for shows only: films (even with chapters named "Main Title") never get it.
     const isShowEpisode = video.category === 'tv' || video.category === 'anime';
-    const introSeason = isShowEpisode ? getSeasonEpisodes(allKnown, video).map((e) => e.path) : [];
+    const introSeason = isShowEpisode ? getSeasonEpisodes(allKnown, video).filter((e) => !e.streamUrl).map((e) => e.path) : [];
 
     const httpsArt = (...urls: (string | null | undefined)[]): string | undefined => {
       for (const c of urls) {
@@ -552,7 +578,8 @@ export default function App() {
     if (!onlineThumbnail) onlineThumbnail = resolveOnlineImage(seriesParent);
 
     // Discord presence: the film's year and an IMDb link (the show's, for episodes).
-    const isEpisode = Boolean(seriesRoot);
+    // A film in its own folder also has a "series root", so check the category too.
+    const isEpisode = isShowEpisode && Boolean(seriesRoot);
     const ownMeta = getCachedForVideo(video);
     const imdbSource = isEpisode && seriesParent ? getCachedForVideo(seriesParent) : ownMeta;
     const year = isEpisode ? undefined : video.meta?.year || ownMeta?.year || undefined;
@@ -702,6 +729,14 @@ export default function App() {
     setInfoInitialSubfolder(undefined);
   }, []);
 
+  const searchFor = useCallback((filters: Partial<CatalogFilters>) => {
+    closeInfo();
+    setShowHistory(false);
+    setShowStats(false);
+    setSearchPreset({ id: Date.now(), filters: { mediaType: 'all', ...filters } });
+    setShowSearch(true);
+  }, [closeInfo]);
+
   // Escape closes the info modal (and only that, if search is open behind it).
   useEffect(() => {
     if (!infoVideo) return;
@@ -849,14 +884,14 @@ export default function App() {
 
   useEffect(() => {
     if (!activeProfile) return;
-    if (loading || librarySyncing) return;
-    if (hasLibrary && files.length === 0) return;
+    if (loading || librarySyncing || !remoteComplete) return;
+    if (hasLibrary && localFiles.length === 0) return;
     const valid = new Set([
       ...movies.map((m) => m.path),
       ...folders.map((f) => f.path),
     ]);
     pruneLists(activeProfile, valid);
-  }, [activeProfile, movies, folders, files.length, loading, librarySyncing, hasLibrary]);
+  }, [activeProfile, movies, folders, files.length, loading, librarySyncing, hasLibrary, remoteComplete, localFiles.length]);
 
   const watchHistory = useWatchHistory(activeProfile);
   // Recomputed when history, progress or cached metadata changes; cheap (local only).
@@ -866,21 +901,56 @@ export default function App() {
   );
 
   const activeProfileInfo = useMemo(() => {
-    const profiles = JSON.parse(localStorage.getItem('netflix_profiles') || '[]') as { id: string; name?: string; avatar?: string }[];
+    const profiles = JSON.parse(localStorage.getItem('netflix_profiles') || '[]') as { id: string; name?: string; avatar?: string; color?: string }[];
     const p = profiles.find((x) => x.id === activeProfile);
     const avatar =
-      !p?.avatar || p.avatar.includes('api.dicebear.com') || p.avatar.includes('./avatars/avatar') ? './avatars/key1.jpg' : p.avatar;
-    return { avatar, name: p?.name };
+      !p?.avatar || p.avatar.includes('api.dicebear.com') || p.avatar.includes('./avatars/avatar') ? './avatars/smile1.svg' : p.avatar;
+    return { avatar, name: p?.name, color: p?.color };
   }, [activeProfile]);
 
+  const titles = useMemo(() => [...movies, ...folders], [movies, folders]);
+  const syncWith = useNetworkLibrary(
+    network,
+    {
+      localFiles,
+      remoteFiles,
+      titles,
+      resume: continueWatchingAll,
+      progresses,
+      profileId: activeProfile,
+      info: { name: settings.appName, accent: settings.accentColor },
+      ready: !loading && !librarySyncing && (!hasLibrary || localFiles.length > 0),
+      onPlay: (path) => {
+        const video = titles.find((v) => v.path === path) ?? files.find((f) => f.path === path);
+        if (!activeProfile || !video) return false;
+        handlePlayVideo(video);
+        return true;
+      },
+      onSynced: () => {
+        if (activeProfile) setProgresses(JSON.parse(localStorage.getItem(`netflix_progress_${activeProfile}`) || '{}'));
+        setWatchedTick((t) => t + 1);
+      },
+    },
+    [progresses, watchedTick, watchHistory, userLists],
+  );
+
   // Dynamic Hero Banner
-  // Random order: a shuffled pass through the catalog, so nothing repeats until
-  // everything has had a turn, and each launch starts somewhere different.
+  // One pass through the catalog at a time, so nothing repeats until everything has
+  // had a turn. Random order shuffles each pass and starts somewhere new each launch.
   const [featuredIndex, setFeaturedIndex] = useState(0);
   const heroOrder = useRef<number[]>([]);
+  const heroCatalogRef = useRef(heroCatalog);
+  heroCatalogRef.current = heroCatalog;
   const nextHeroIndex = useCallback((count: number, current: number | null) => {
     if (count <= 1) return 0;
     if (heroOrder.current.length === 0 || heroOrder.current.some((i) => i >= count)) {
+      if (settings.heroOrder && settings.heroOrder !== 'random') {
+        const field = ({ recommended: 'recommended', newest: 'added', alphabetical: 'title' } as const)[settings.heroOrder];
+        const catalog = heroCatalogRef.current;
+        const position = new Map(catalog.map((v, i) => [v, i]));
+        heroOrder.current = sortVideos(catalog, field, DEFAULT_SORT_DIR[field]).map((v) => position.get(v)!).reverse(); // taken from the end
+        return heroOrder.current.pop()!;
+      }
       const order = Array.from({ length: count }, (_, i) => i);
       for (let i = order.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -891,22 +961,41 @@ export default function App() {
       heroOrder.current = order;
     }
     return heroOrder.current.pop()!;
-  }, []);
+  }, [settings.heroOrder]);
   const heroCount = heroCatalog.length;
   useEffect(() => {
     heroOrder.current = [];
     setFeaturedIndex(nextHeroIndex(heroCount, null));
-  }, [heroCount, nextHeroIndex]);
+  }, [heroCount, nextHeroIndex, activeProfile]);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [delayOver, setDelayOver] = useState(false);
   const [isHeroMuted, setIsHeroMuted] = useState(true);
   const heroVideoRef = useRef<HTMLVideoElement>(null);
+  // React only applies `muted` when the element is created, so keep it in sync by hand.
+  useEffect(() => {
+    if (heroVideoRef.current) heroVideoRef.current.muted = isHeroMuted;
+  }, [isHeroMuted]);
   
   const featured = heroCatalog.length > 0 ? heroCatalog[featuredIndex % heroCatalog.length] : null;
   const featuredLocalOnly = isTmdbDisabled(featured);
   const featuredTmdb = useTMDB(featured);
   const featuredLogo = useTitleLogo(featured, featuredTmdb);
   const featuredPlayTarget = featured ? resolvePlayTarget(featured) : null;
+  // Chromium can't decode Dolby / DTS audio, so those previews are silent.
+  const [heroAudioCodec, setHeroAudioCodec] = useState<{ path: string; codec: string | null } | null>(null);
+  const featuredPlayPath = featuredPlayTarget?.path ?? null;
+  useEffect(() => {
+    if (!featuredPlayPath) return;
+    let cancelled = false;
+    void getAudioCodec(featuredPlayPath).then((codec) => {
+      if (!cancelled) setHeroAudioCodec({ path: featuredPlayPath, codec });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [featuredPlayPath]);
+  const heroSoundBlocked =
+    heroAudioCodec?.path === featuredPlayPath && !isBrowserSupportedAudio(heroAudioCodec?.codec);
   const featuredImageSrc = featured
     ? (tmdbArtwork(featuredLocalOnly ? null : featuredTmdb, featured) || featured.localFanart || featured.localPoster || featured.thumbnail)
     : undefined;
@@ -986,6 +1075,11 @@ export default function App() {
   };
 
 
+  // For what's drawn outside this root: the player, full-page grids, dialogs.
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty('--ui-zoom', String(uiZoom(settings.uiScale)));
+  }, [settings.uiScale]);
+
   return (
     // @ts-ignore - zoom works in electron
     <div 
@@ -1056,6 +1150,7 @@ export default function App() {
                 onClick={() => {
                   setShowHistory(false);
                   setShowStats(false);
+                  setSearchPreset(null);
                   setShowSearch((s) => !s);
                 }}
                 className={`flex items-center group relative p-1 hover:bg-white/10 rounded-full transition ${showSearch ? 'bg-white/10' : ''}`}
@@ -1075,7 +1170,7 @@ export default function App() {
                 </button>
               )}
               <button 
-                onClick={() => setShowSettings(true)}
+                onClick={openLibrarySettings}
                 className="p-2 hover:bg-white/10 rounded-full transition"
                 aria-label="Settings"
               >
@@ -1084,6 +1179,7 @@ export default function App() {
               <ProfileMenu
                 avatar={activeProfileInfo.avatar}
                 name={activeProfileInfo.name}
+                color={activeProfileInfo.color}
                 onHistory={() => { setShowSearch(false); setShowStats(false); setShowHistory(true); }}
                 onStats={() => { setShowSearch(false); setShowHistory(false); setShowStats(true); }}
                 onSwitchProfile={() => { setShowHistory(false); setShowStats(false); setActiveProfile(null); }}
@@ -1096,7 +1192,7 @@ export default function App() {
           onPlayVideo={handlePlayOnlineVideo}
           accentColor={settings.accentColor}
         />
-      ) : !hasLibrary ? (
+      ) : !hasLibrary && files.length === 0 ? (
         <div className="flex-grow flex flex-col items-center justify-center text-center px-4 relative z-10 pt-20">
           <h2 className="text-2xl font-bold mb-2">Set up your library</h2>
           <p className="text-gray-400 mb-6 max-w-md">Choose one or more folders for movies and TV shows. You can pick different folders for each section.</p>
@@ -1168,7 +1264,7 @@ export default function App() {
                       {delayOver && !playingVideo && featuredPlayTarget && (
                         <video
                           ref={heroVideoRef}
-                          src={`file:///${featuredPlayTarget.path.replace(/\\/g, '/')}`}
+                          src={videoSrc(featuredPlayTarget)}
                           autoPlay
                           muted={isHeroMuted}
                           onPlay={() => setIsVideoPlaying(true)}
@@ -1234,10 +1330,12 @@ export default function App() {
                   
                   {/* Mute Toggle Button */}
                   <button 
-                    onClick={() => setIsHeroMuted(!isHeroMuted)}
-                    className="p-3 border rounded-full border-gray-400 bg-black/40 hover:bg-white/20 transition text-white mb-8"
+                    onClick={() => { if (!heroSoundBlocked) setIsHeroMuted((m) => !m); }}
+                    className={`p-2.5 border-2 rounded-full border-white bg-black/40 transition text-white mb-8 ${heroSoundBlocked ? 'opacity-40 cursor-default' : 'hover:bg-white/20'}`}
+                    aria-label={heroSoundBlocked ? 'No preview sound' : isHeroMuted ? 'Unmute preview' : 'Mute preview'}
+                    title={heroSoundBlocked ? `This file's audio (${heroAudioCodec?.codec?.toUpperCase()}) can't play in previews. It plays normally in the player.` : undefined}
                   >
-                    {isHeroMuted ? <VolumeX className="w-6 h-6" /> : <Volume2 className="w-6 h-6" />}
+                    {isHeroMuted || heroSoundBlocked ? <VolumeX className="w-5 h-5" strokeWidth={2.5} /> : <Volume2 className="w-5 h-5" strokeWidth={2.5} />}
                   </button>
                 </div>
             </div>
@@ -1383,6 +1481,7 @@ export default function App() {
           onPlay={(v) => handlePlayVideo(v)}
           onUpdate={handleUpdateVideo}
           onReset={handleResetVideo}
+          onSearch={searchFor}
           onEpisodeEnriched={handleEpisodeEnriched}
           progresses={progresses}
           activeProfileId={activeProfile}
@@ -1398,6 +1497,8 @@ export default function App() {
       {/* Search Overlay */}
       {showSearch && activeProfile && (
         <SearchOverlay
+          key={searchPreset?.id}
+          initialFilters={searchPreset?.filters}
           files={searchCatalog}
           onClose={() => setShowSearch(false)}
           onPlay={handlePlayVideo}
@@ -1447,15 +1548,32 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      <DevicesIntro
+        open={
+          !devicesIntroSeen && network?.enabled === false && files.length > 0 && !showStartup && !!activeProfile &&
+          !playingVideo && !infoVideo && !showSettings && !showSearch && !showHistory && !showStats && !showUpdateNotice
+        }
+        appName={settings.appName}
+        onClose={dismissDevicesIntro}
+        onSetUp={() => {
+          dismissDevicesIntro();
+          setSettingsTab('devices');
+          setShowSettings(true);
+        }}
+      />
+
       {/* Settings Modal */}
       {showSettings && (
         <SettingsModal 
           currentSettings={settings}
           initialTab={settingsTab}
           appUpdateInfo={appUpdateInfo}
+          onCheckForUpdates={checkUpdatesNow}
+          libraryFiles={files}
           onScanLibrary={() => scanLibrary(true)}
           librarySyncing={librarySyncing}
           onSave={setSettings}
+          onSyncNow={syncWith}
           onClose={() => setShowSettings(false)}
         />
       )}

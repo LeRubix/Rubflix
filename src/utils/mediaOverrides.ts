@@ -1,4 +1,5 @@
 import type { LocalFile } from '../components/NetflixUI';
+import type { CustomArt } from './artwork';
 
 export interface MediaOverride {
   title?: string;
@@ -15,6 +16,10 @@ export interface MediaOverride {
   /** Intro times set by hand for every episode of a show (seconds). Beats detection. */
   introStartSeconds?: number;
   introEndSeconds?: number;
+  /** Images chosen by hand. */
+  art?: CustomArt;
+  /** Fields typed by hand that beat TMDB's (older overrides stored these without meaning to). */
+  edited?: ('description' | 'genre')[];
 }
 
 const STORAGE_KEY = 'netflix_media_overrides';
@@ -100,6 +105,19 @@ export function clearMediaOverride(path: string): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
 }
 
+/** A description or genre typed in the edit dialog, which wins over TMDB's. */
+export function getEditedField(path: string, field: 'description' | 'genre'): string | undefined {
+  const o = getMediaOverride(path);
+  return o?.edited?.includes(field) ? o[field] : undefined;
+}
+
+/** File names of every custom image in use. */
+export function customArtFiles(): string[] {
+  return Object.values(loadAll())
+    .flatMap((o) => [o.art?.backdrop, o.art?.poster, o.art?.logo])
+    .flatMap((url) => (url ? [url.split('/').pop()!] : []));
+}
+
 export function isTmdbDisabled(video: Pick<LocalFile, 'path'> | null | undefined): boolean {
   if (!video) return false;
   return getInheritedMediaOverride(video.path)?.disableTmdb === true;
@@ -112,6 +130,7 @@ export function applyMediaOverride(file: LocalFile): LocalFile {
   return {
     ...file,
     tmdbDisabled: override.disableTmdb === true,
+    art: override.art,
     meta: {
       ...file.meta,
       title: override.title ?? file.meta?.title,

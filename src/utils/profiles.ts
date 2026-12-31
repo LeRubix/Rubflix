@@ -7,7 +7,7 @@ export interface Profile {
   avatar: string;
 }
 
-const AVATAR_GUEST = './avatars/key2.jpg';
+const AVATAR_GUEST = './avatars/smile1.svg';
 
 export const DEFAULT_PROFILES: Profile[] = [
   { id: '1', name: 'Guest', color: '#0071eb', avatar: AVATAR_GUEST },

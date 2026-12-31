@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
-import { Play } from 'lucide-react';
+import { Check, Eye, Play } from 'lucide-react';
 import type { LocalFile } from './NetflixUI';
 import type { Settings } from './SettingsModal';
 import { getEpisodeDisplayTitle } from '../utils/metadata';
@@ -61,7 +61,6 @@ export function EpisodeRow({
   progress,
   watched,
   watchedIndicatorMode = 'always',
-  editMode = false,
   onToggleWatched,
   onPlay,
 }: {
@@ -74,7 +73,6 @@ export function EpisodeRow({
   progress?: number;
   watched?: boolean;
   watchedIndicatorMode?: Settings['watchedIndicatorMode'];
-  editMode?: boolean;
   onToggleWatched?: (ep: LocalFile) => void;
   onPlay: (ep: LocalFile) => void;
 }) {
@@ -147,16 +145,21 @@ export function EpisodeRow({
         <ExpandableDescription text={description} />
       </div>
       <div className="flex flex-col items-end gap-2 flex-shrink-0">
-        {editMode && onToggleWatched ? (
+        {onToggleWatched && hovered ? (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               onToggleWatched(ep);
             }}
-            className="text-xs text-gray-400 hover:text-white border border-gray-600 px-2 py-1 rounded transition whitespace-nowrap"
+            aria-pressed={!!watched}
+            aria-label="Watched"
+            title={watched ? 'Mark as unwatched' : 'Mark as watched'}
+            className={`w-7 h-7 flex items-center justify-center rounded-full border transition ${
+              watched ? 'bg-white border-white text-black' : 'border-gray-500 text-gray-300 hover:border-white hover:text-white'
+            }`}
           >
-            {watched ? 'Mark unwatched' : 'Mark watched'}
+            {watched ? <Check className="w-4 h-4" strokeWidth={2.5} /> : <Eye className="w-4 h-4" />}
           </button>
         ) : (
           <div className="text-gray-500 text-sm">

@@ -165,6 +165,33 @@ declare global {
     scrubPreviews?: boolean;
   }
 
+  interface NetworkPeer {
+    id: string;
+    name: string;
+    online: boolean;
+    /** The other PC removed this one. */
+    unpaired: boolean;
+    /** Their library's version; null when they don't share it. */
+    rev: string | null;
+    /** This PC is the one that starts syncs between the two. */
+    initiates: boolean;
+    sync: boolean;
+    share: boolean;
+    show: boolean;
+    synced?: number;
+    syncError?: string;
+  }
+
+  interface NetworkStatus {
+    enabled: boolean;
+    running: boolean;
+    error: string | null;
+    name: string;
+    phones: { id: string; name: string; seen: number; connected: boolean }[];
+    peers: NetworkPeer[];
+    pairing: null | { code: string; name: string; confirmed: boolean } | { done: { ok: boolean; name?: string; error?: string } };
+  }
+
   interface Window {
     electronAPI: {
       scanDirectory: (dirPath: string) => Promise<{name: string, path: string, relativePath?: string, folderName?: string, localPoster?: string | null, localFanart?: string | null, localNfoContent?: string | null, mtimeMs?: number, size?: number}[] | null>;
@@ -181,9 +208,14 @@ declare global {
       cacheProfileImage: () => Promise<string | null>;
       pickProfileImage: () => Promise<string | null>;
       saveProfileImage: (dataUrl: string) => Promise<string | null>;
+      artworkDownload: (url: string) => Promise<{ ok: true; bytes: Uint8Array; type: string } | { ok: false; error: string }>;
+      artworkSave: (bytes: Uint8Array) => Promise<string | null>;
       getAppVersion: () => Promise<string>;
       appUpdateDownload?: (version: string) => Promise<{ ok: boolean; error?: string }>;
       appUpdateInstall?: () => Promise<{ ok: boolean; error?: string }>;
+      cacheInfo?: () => Promise<{ web: number; code: number; intro: number; shaders: number }>;
+      cachePrune?: (keepPaths: string[], keepArtwork: string[]) => Promise<boolean>;
+      cacheClearAll?: () => Promise<boolean>;
       onAppUpdateProgress?: (callback: (p: { received: number; total: number }) => void) => () => void;
       selectWallpaperImage: () => Promise<string | null>;
       playInExternalPlayer: (playerPath: string, videoPath: string) => Promise<void>;
@@ -244,6 +276,14 @@ declare global {
       onPlayerState: (callback: (state: PlayerState) => void) => () => void;
       onPlayerFullscreen: (callback: (fullscreen: boolean) => void) => () => void;
       onPlayerRequestExit: (callback: () => void) => () => void;
+      onPlayerRemoteCommand?: (callback: (command: { action: string; value?: number | boolean | null }) => void) => () => void;
+      networkStatus?: () => Promise<NetworkStatus | null>;
+      networkCall?: (method: string, ...args: unknown[]) => Promise<{ ok: true; value: unknown } | { ok: false; error: string }>;
+      onNetworkChanged?: (callback: (status: NetworkStatus) => void) => () => void;
+      onNetworkNudge?: (callback: (peerId: string) => void) => () => void;
+      onNetworkAsk?: (callback: (kind: string, payload: never) => unknown) => () => void;
+      syncBaseGet?: (peerId: string) => Promise<unknown>;
+      syncBaseSet?: (peerId: string, base: unknown) => Promise<void>;
       windowMinimize: () => Promise<void>;
       windowToggleMaximize: () => Promise<boolean>;
       windowNativeDrag?: () => Promise<boolean>;

@@ -137,7 +137,7 @@ export function OnlineSubtitlesView({
       : null;
 
   return (
-    <div className="flex flex-col w-[min(720px,90vw)] h-[min(520px,70vh)]">
+    <div className="flex flex-col w-[min(720px,calc(100vw/var(--ui-zoom)-11.5rem))] h-[min(520px,calc(70vh/var(--ui-zoom)))]">
       <div className="flex items-center gap-3 px-6 pt-5 pb-3">
         <button
           type="button"

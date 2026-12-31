@@ -29,7 +29,8 @@ export interface TitleStat {
   item?: LocalFile;
 }
 
-export interface WeekStat {
+/** One column of the activity chart: a day, week or month. */
+export interface PeriodStat {
   start: Date;
   seconds: number;
 }
@@ -74,13 +75,13 @@ export interface TasteStats {
   makers: PersonStat[];
   actors: PersonStat[];
   topTitles: TitleStat[];
-  weeks: WeekStat[];
+  activity: PeriodStat[];
+  activityUnit: ActivityUnit;
   years: YearStat[];
   ratings: RatingStats | null;
   letterboxd: LetterboxdStats | null;
 }
 
-const WEEKS = 12;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function startOfWeek(d: Date): Date {
@@ -110,6 +111,54 @@ function rankPeople(people: Map<string, { name: string; weight: number; titles: 
 }
 
 export type StatsFilter = 'all' | 'movies' | 'series';
+export type ActivityUnit = 'day' | 'week' | 'month' | 'year';
+/** Whole local days, both included. */
+export interface CustomRange {
+  from: Date;
+  to: Date;
+}
+export type StatsRange = '7d' | '30d' | '90d' | '1y' | 'all' | CustomRange;
+
+/** First day a range includes (today counts as a day), or null for all time. */
+export function rangeStart(range: StatsRange, now = new Date()): Date | null {
+  if (typeof range === 'object') return range.from;
+  const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()];
+  switch (range) {
+    case '7d': return new Date(y, m, d - 6);
+    case '30d': return new Date(y, m, d - 29);
+    case '90d': return new Date(y, m, d - 89);
+    case '1y': return new Date(y - 1, m, d + 1);
+    default: return null;
+  }
+}
+
+/** Midnight after a custom range's last day; null when a range runs to now. */
+export function rangeEnd(range: StatsRange): Date | null {
+  return typeof range === 'object' ? new Date(range.to.getFullYear(), range.to.getMonth(), range.to.getDate() + 1) : null;
+}
+
+/** Chart columns covering the range, oldest first, in a unit that suits its length. */
+export function activityPeriods(range: StatsRange, now = new Date()): { unit: ActivityUnit; starts: Date[] } {
+  const to = typeof range === 'object' ? range.to : now;
+  const [y, m, d] = [to.getFullYear(), to.getMonth(), to.getDate()];
+  // "All time" charts the last 12 weeks.
+  const from = rangeStart(range, now) ?? new Date(y, m, d - 7 * 11);
+  const days = Math.round((new Date(y, m, d).getTime() - from.getTime()) / DAY_MS) + 1;
+  const unit: ActivityUnit = days <= 31 ? 'day' : days <= 120 ? 'week' : days <= 750 ? 'month' : 'year';
+  let at = unit === 'day' ? from
+    : unit === 'week' ? startOfWeek(from)
+    : new Date(from.getFullYear(), unit === 'month' ? from.getMonth() : 0, 1);
+  const starts: Date[] = [];
+  while (at <= to) {
+    starts.push(at);
+    const [ay, am, ad] = [at.getFullYear(), at.getMonth(), at.getDate()];
+    at = unit === 'day' ? new Date(ay, am, ad + 1)
+      : unit === 'week' ? new Date(ay, am, ad + 7)
+      : unit === 'month' ? new Date(ay, am + 1, 1)
+      : new Date(ay + 1, 0, 1);
+  }
+  return { unit, starts };
+}
 
 /** A diary date within a day of a watch here is the same viewing (time zones, late nights). */
 function nearAny(day: string, days: Set<string>): boolean {
@@ -124,25 +173,26 @@ export function buildTasteStats(
   history: WatchHistoryEntry[],
   filter: StatsFilter = 'all',
   letterboxd: LetterboxdFilm[] = [],
+  range: StatsRange = 'all',
 ): TasteStats {
+  const from = rangeStart(range);
+  const end = rangeEnd(range);
+  const inRange = (at: Date) => (!from || at >= from) && (!end || at < end);
   const local = history.filter(
     (e) =>
       !/^https?:/i.test(e.path) &&
+      (!from || inRange(new Date(e.watchedAt))) &&
       (filter === 'all' || (filter === 'series') === (e.mediaType === 'episode')),
   );
   const seeds = [...collectSeeds(movies, series, local).values()].filter(
     (s) => filter === 'all' || (filter === 'series') === s.isSeries,
   );
 
-  // Weekly activity, Monday-start weeks, oldest first.
-  const thisWeek = startOfWeek(new Date());
-  const weeks: WeekStat[] = Array.from({ length: WEEKS }, (_, i) => ({
-    start: new Date(thisWeek.getTime() - (WEEKS - 1 - i) * 7 * DAY_MS),
-    seconds: 0,
-  }));
-  const addToWeek = (at: Date, secs: number) => {
-    const idx = Math.floor((startOfWeek(at).getTime() - weeks[0].start.getTime()) / (7 * DAY_MS));
-    if (idx >= 0 && idx < WEEKS) weeks[idx].seconds += secs;
+  const periods = activityPeriods(range);
+  const activity: PeriodStat[] = periods.starts.map((start) => ({ start, seconds: 0 }));
+  const addActivity = (at: Date, secs: number) => {
+    const period = activity.findLast((p) => p.start <= at);
+    if (period) period.seconds += secs;
   };
   let since: Date | null = null;
   const noteSince = (at: Date) => {
@@ -156,7 +206,7 @@ export function buildTasteStats(
     noteSince(at);
     const secs = entrySeconds(e);
     totalSeconds += secs;
-    addToWeek(at, secs);
+    addActivity(at, secs);
   }
 
   // Films watched per year: days a film was watched here, plus Letterboxd diary watches.
@@ -170,7 +220,14 @@ export function buildTasteStats(
   // --- Letterboxd ---
   let lbStats: LetterboxdStats | null = null;
   let ratings: RatingStats | null = null;
-  const lbFilms = filter === 'series' ? [] : letterboxd;
+  // In a range only dated diary watches count; films just marked as watched have no date.
+  const lbFilms = filter === 'series'
+    ? []
+    : !from
+      ? letterboxd
+      : letterboxd
+          .map((f) => ({ ...f, markedAt: undefined, watchedDates: f.watchedDates.filter((day) => inRange(parseDay(day))) }))
+          .filter((f) => f.watchedDates.length > 0);
   if (lbFilms.length) {
     const byMovieId = new Map<number, Seed>();
     const byTitle = new Map<string, Seed>();
@@ -200,7 +257,7 @@ export function buildTasteStats(
         totalSeconds += runtime;
         lbStats!.estimatedSeconds += runtime;
         if (day) {
-          addToWeek(parseDay(day), runtime);
+          addActivity(parseDay(day), runtime);
           addFilmYear(day);
         }
       };
@@ -325,7 +382,8 @@ export function buildTasteStats(
       .sort((a, b) => b.seconds - a.seconds)
       .slice(0, 6)
       .map((s) => ({ title: s.title, seconds: s.seconds, isSeries: s.isSeries, plays: s.plays, item: s.item })),
-    weeks,
+    activity,
+    activityUnit: periods.unit,
     years: [...filmYears.entries()].sort((a, b) => a[0] - b[0]).map(([year, films]) => ({ year, films })),
     ratings,
     letterboxd: lbStats,

@@ -76,6 +76,7 @@ const DEFAULT_SETTINGS: Settings = {
   askStillWatching: true,
   skipIntro: true,
   headerSyncButton: false,
+  heroOrder: 'random' as const,
   uiScaleVersion: 2,
 };
 
@@ -140,6 +141,7 @@ export function loadSettings(): Settings {
         askStillWatching: parsed.askStillWatching !== false,
         skipIntro: parsed.skipIntro !== false,
         headerSyncButton: parsed.headerSyncButton === true,
+        heroOrder: ['recommended', 'newest', 'alphabetical'].includes(parsed.heroOrder) ? parsed.heroOrder : 'random',
       };
     }
 

@@ -285,4 +285,16 @@ function chooseIntro(candidates, compared) {
   };
 }
 
-module.exports = { extractPcm, fingerprint, longestSharedRun, chooseIntro, FPS, SAMPLE_RATE };
+const PRINT_VERSION = 1;
+
+/** Name of a file's stored fingerprint (changes when the file does). */
+function printFileName(file, seconds) {
+  const st = require('fs').statSync(file);
+  const key = require('crypto')
+    .createHash('sha1')
+    .update(`${PRINT_VERSION}|${seconds}|${file.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`)
+    .digest('hex');
+  return `${key}.bin`;
+}
+
+module.exports = { extractPcm, fingerprint, longestSharedRun, chooseIntro, printFileName, FPS, SAMPLE_RATE };

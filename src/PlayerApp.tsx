@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { VideoPlayer } from './components/VideoPlayer';
 import { WindowControls } from './components/WindowControls';
-import { loadSettings, uiZoom } from './utils/settings';
 
 /**
  * Second React root in the main window, outside StrictMode (double-mounting
@@ -14,7 +13,6 @@ import { loadSettings, uiZoom } from './utils/settings';
 export default function PlayerApp() {
   const [session, setSession] = useState<PlayerSession | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [uiScale, setUiScale] = useState(() => loadSettings().uiScale);
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -55,22 +53,12 @@ export default function PlayerApp() {
     return () => { document.title = previous; };
   }, [session]);
 
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === 'netflix_settings' || e.key === null) {
-        setUiScale(loadSettings().uiScale);
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
-
   if (!session) {
     return isFullscreen ? null : <WindowControls className="fixed top-0 right-0 z-[2147483647]" />;
   }
   return (
     <div className="fixed inset-0 z-[2147483646]">
-      <div style={{ zoom: uiZoom(uiScale) }}>
+      <div style={{ zoom: 'var(--ui-zoom)' }}>
         <VideoPlayer key={session.path} session={session} />
       </div>
     </div>

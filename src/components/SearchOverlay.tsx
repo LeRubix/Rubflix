@@ -8,7 +8,7 @@ import { SortControl } from './SortControl';
 import { useRecommendationVersion } from '../utils/recommendations';
 import { sortVideos, type SearchSortField, type SortState } from '../utils/sorting';
 
-const SEARCH_SORT_FIELDS: SearchSortField[] = ['relevance', 'recommended', 'title', 'year', 'added', 'length', 'size'];
+const SEARCH_SORT_FIELDS: SearchSortField[] = ['relevance', 'recommended', 'score', 'title', 'year', 'added', 'length', 'size'];
 import {
   applyCatalogFilters,
   collectGenres,
@@ -54,6 +54,7 @@ export function SearchOverlay({
   activeProfileId,
   watchedIndicatorMode = 'always',
   initialMediaType = 'all',
+  initialFilters,
   modalOpen = false,
 }: {
   files: LocalFile[];
@@ -65,6 +66,8 @@ export function SearchOverlay({
   watchedIndicatorMode?: Settings['watchedIndicatorMode'];
   /** Match Movies / TV tab when opening search so the grid and Play random stay in sync. */
   initialMediaType?: MediaTypeFilter;
+  /** Filters to open with (a genre, year or person clicked on an info page). */
+  initialFilters?: Partial<CatalogFilters>;
   /** An info modal is open on top: Escape closes that first, not the search. */
   modalOpen?: boolean;
 }) {
@@ -74,13 +77,17 @@ export function SearchOverlay({
   const [filters, setFilters] = useState<CatalogFilters>(() => ({
     ...DEFAULT_CATALOG_FILTERS,
     mediaType: initialMediaType,
+    ...initialFilters,
   }));
   const inputRef = useRef<HTMLInputElement>(null);
   const modalOpenRef = useRef(modalOpen);
   modalOpenRef.current = modalOpen;
 
+  // Once, on opening: onClose changes on every App render, and refocusing then
+  // would steal typing from the sidebar's fields.
+  useEffect(() => inputRef.current?.focus(), []);
+
   useEffect(() => {
-    inputRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       // The player shares this window; its Escape shouldn't close library overlays.
       if (document.documentElement.classList.contains('playing')) return;
@@ -207,7 +214,7 @@ export function SearchOverlay({
 
           {/* Main: sidebar + grid */}
           <div className="flex flex-1 min-h-0">
-            <SearchFilterSidebar filters={filters} onChange={setFilters} genres={availableGenres} />
+            <SearchFilterSidebar filters={filters} onChange={setFilters} genres={availableGenres} defaultExpanded={!!initialFilters} />
 
             <div className="flex-1 overflow-y-auto px-6 md:px-10 pl-10 md:pl-14 pb-10 pt-4 min-h-0 overscroll-contain">
               {displayedVideos.length === 0 ? (

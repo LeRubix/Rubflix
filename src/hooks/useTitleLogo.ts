@@ -165,15 +165,16 @@ function resolve(logo: TitleLogo, m: LogoMeasure): ResolvedLogo {
  */
 export function useTitleLogo(video: LocalFile | null | undefined, tmdb: TMDBResult | null | undefined): ResolvedLogo | null {
   const enabled = useTitleLogosEnabled();
-  const active = enabled && !!video && !!tmdb && !isTmdbDisabled(video);
+  const custom: TitleLogo | null = video?.art?.logo ? { url: video.art.logo, aspect: video.art.logoAspect || 1 } : null;
+  const active = enabled && !!video && (!!custom || (!!tmdb && !isTmdbDisabled(video)));
   const initial = (): ResolvedLogo | null => {
     if (!active) return null;
-    const logo = getCachedLogo(tmdb);
+    const logo = custom ?? getCachedLogo(tmdb);
     const m = logo ? measureCache()[logo.url] : undefined;
     return logo && m ? resolve(logo, m) : null;
   };
   const [logo, setLogo] = useState<ResolvedLogo | null>(initial);
-  const key = active ? `${tmdb?.movieId ?? ''}|${tmdb?.tvId ?? ''}|${tmdb?.provider ?? ''}` : '';
+  const key = active ? `${tmdb?.movieId ?? ''}|${tmdb?.tvId ?? ''}|${tmdb?.provider ?? ''}|${custom?.url ?? ''}` : '';
 
   useEffect(() => {
     if (!active) {
@@ -183,7 +184,7 @@ export function useTitleLogo(video: LocalFile | null | undefined, tmdb: TMDBResu
     let cancelled = false;
     setLogo(initial());
     (async () => {
-      const found = await fetchTitleLogo(tmdb);
+      const found = custom ?? (await fetchTitleLogo(tmdb));
       if (!found || cancelled) {
         if (!cancelled) setLogo(null);
         return;
