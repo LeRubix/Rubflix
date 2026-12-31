@@ -56,9 +56,10 @@ assert.equal(key(A, 0), key(B, 0));
 assert.equal(key(A, 2), key(B, 1));
 assert.notEqual(key(A, 2), key(A, 3));
 
+const [photoA, photoB] = ['data:image/jpeg;base64,/9j/AAAA', 'data:image/jpeg;base64,/9j/BBBB'];
 const guest = { id: '1', name: 'Guest', color: '#0071eb', avatar: './avatars/smile1.svg' };
 A.set('netflix_profiles', [guest, { id: '100', name: 'Matt', color: '#ff0000', avatar: './avatars/smile2.svg' }]);
-B.set('netflix_profiles', [guest, { id: '200', name: 'matt', color: '#00ff00', avatar: './avatars/smile3.svg' }, { id: '300', name: 'Kid', color: '#00ff00', avatar: 'file:///C:/x.jpg' }]);
+B.set('netflix_profiles', [guest, { id: '200', name: 'matt', color: '#00ff00', avatar: './avatars/smile3.svg' }, { id: '300', name: 'Kid', color: '#00ff00', avatar: photoA }]);
 A.set('netflix_progress_100', { [A.files[0].path]: 600.4, [A.files[1].path]: 50, [A.files[2].path]: 100 });
 A.set('netflix_lastwatched_100', { [A.files[0].path]: 1000, [A.files[1].path]: 900, [A.files[2].path]: 2000 });
 B.set('netflix_progress_200', { [B.files[0].path]: 1200, [B.files[2].path]: 30 });
@@ -81,7 +82,30 @@ const listsB = B.json('kudflix_user_lists_200');
 assert(listsB.length === 1 && listsB[0].id === 'la' && listsB[0].paths.length === 2, 'same-named lists become one');
 assert.equal(A.json('netflix_profiles').length, 3);
 const kid = A.json('netflix_profiles')[2];
-assert(kid.name === 'Kid' && !kid.avatar.startsWith('file:'));
+assert(kid.name === 'Kid' && kid.avatar === photoA, 'a new profile brings its photo');
+
+// Avatars: a change travels either way, a photo beats a built-in picture, and one that can't be read is never lost.
+const avatarOf = (x, name) => x.json('netflix_profiles').find((p) => p.name.toLowerCase() === name).avatar;
+const setAvatar = (x, name, avatar) => x.set('netflix_profiles', x.json('netflix_profiles').map((p) => (p.name.toLowerCase() === name ? { ...p, avatar } : p)));
+assert.equal(avatarOf(A, 'matt'), avatarOf(B, 'matt'));
+for (const [x, avatar] of [[A, photoB], [B, './avatars/key3.jpg'], [B, photoA], [A, './avatars/smile2.svg']]) {
+  setAvatar(x, 'matt', avatar);
+  sync(A, B);
+  assert.deepEqual([avatarOf(A, 'matt'), avatarOf(B, 'matt')], [avatar, avatar]);
+}
+setAvatar(A, 'matt', './avatars/key1.jpg');
+setAvatar(B, 'matt', photoB);
+sync(A, B);
+assert.deepEqual([avatarOf(A, 'matt'), avatarOf(B, 'matt')], [photoB, photoB]);
+setAvatar(A, 'matt', 'file:///C:/gone.jpg');
+sync(A, B);
+assert.equal(avatarOf(B, 'matt'), photoB);
+sync(A, B);
+assert.deepEqual([avatarOf(A, 'matt'), avatarOf(B, 'matt')], [photoB, photoB], 'and it comes back');
+for (const bad of ['https://evil.example/x.jpg', 'file:///C:/x.jpg', 'data:image/svg+xml;base64,AAAA', 5]) {
+  B.K.receiveSync(wire({ base: B.base.id, gone: [], profiles: Object.entries(B.base.profiles).map(([sid, p]) => ({ sid, name: 'x', records: { ...p.records, a: bad } })) }), B.base, B.index());
+  assert.equal(avatarOf(B, 'matt'), photoB);
+}
 
 // Nothing changed: nothing is written, however often it runs.
 const snap = () => JSON.stringify([[...A.store], [...B.store]]);

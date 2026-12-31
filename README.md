@@ -201,7 +201,7 @@ A distraction-free YouTube tab, with no browser, account, ads or API key needed.
 Off until you turn it on in **Settings → Devices**. Works on your own network, with no account or server.
 
 - **Phone remote.** Scan a code to control playback, volume and subtitles, and to start titles, from your phone's browser.
-- **Sync PCs.** Resume points, watched marks, history, lists and profiles stay the same on each PC.
+- **Sync PCs.** Profile pictures, resume points, watched marks, history, lists and profiles stay the same on each PC.
 - **Watch from another PC.** Titles on a paired PC show up in your library and stream straight from it while Kudflix is open there.
 
 The first time, your phone's browser warns that the connection isn't private, because your PC makes its own certificate. Check the address matches the one on your PC, then continue.

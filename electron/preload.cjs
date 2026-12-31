@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectFile: () => ipcRenderer.invoke('select-file'),
   cacheProfileImage: () => ipcRenderer.invoke('cache-profile-image'),
   pickProfileImage: () => ipcRenderer.invoke('pick-profile-image'),
+  readProfileImage: (fileUrl) => ipcRenderer.invoke('read-profile-image', fileUrl),
   saveProfileImage: (dataUrl) => ipcRenderer.invoke('save-profile-image', dataUrl),
   artworkDownload: (url) => ipcRenderer.invoke('artwork-download', url),
   artworkSave: (bytes) => ipcRenderer.invoke('artwork-save', bytes),

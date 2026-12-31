@@ -597,9 +597,27 @@ ipcMain.handle('save-profile-image', async (_event, dataUrl) => {
   if (!match) return null;
 
   const avatarsDir = ensureAvatarsDir();
-  const destPath = path.join(avatarsDir, `${Date.now()}.jpg`);
+  const destPath = path.join(avatarsDir, `${Date.now()}-${crypto.randomBytes(3).toString('hex')}.jpg`);
   fs.writeFileSync(destPath, Buffer.from(match[1], 'base64'));
   return `file:///${destPath.replace(/\\/g, '/')}`;
+});
+
+// A profile photo as a JPEG data URL, for syncing. Only files in the avatars folder.
+ipcMain.handle('read-profile-image', async (_event, fileUrl) => {
+  try {
+    const file = path.resolve(decodeURIComponent(String(fileUrl).replace(/^file:\/\/\//, '')));
+    if (path.dirname(file) !== path.resolve(ensureAvatarsDir())) return null;
+    let data = await fs.promises.readFile(file);
+    // Small JPEGs go as they are, so both PCs end up with the same bytes.
+    if (data.length > 1024 * 1024 || data[0] !== 0xff || data[1] !== 0xd8) {
+      const image = require('electron').nativeImage.createFromBuffer(data);
+      if (image.isEmpty()) return null;
+      data = image.resize({ width: 512 }).toJPEG(88);
+    }
+    return `data:image/jpeg;base64,${data.toString('base64')}`;
+  } catch {
+    return null;
+  }
 });
 
 // IPC Handler to pick and cache a profile image in userData (legacy, no crop)

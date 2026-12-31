@@ -900,13 +900,20 @@ export default function App() {
     [movies, folders, watchHistory, progresses, activeProfile, watchedTick, tmdbCacheTick],
   );
 
+  const [profilesTick, setProfilesTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setProfilesTick((t) => t + 1);
+    window.addEventListener('kudflix-profiles-changed', bump);
+    return () => window.removeEventListener('kudflix-profiles-changed', bump);
+  }, []);
+  // Settings can change the profile too, so it's read again when that closes.
   const activeProfileInfo = useMemo(() => {
     const profiles = JSON.parse(localStorage.getItem('netflix_profiles') || '[]') as { id: string; name?: string; avatar?: string; color?: string }[];
     const p = profiles.find((x) => x.id === activeProfile);
     const avatar =
       !p?.avatar || p.avatar.includes('api.dicebear.com') || p.avatar.includes('./avatars/avatar') ? './avatars/smile1.svg' : p.avatar;
     return { avatar, name: p?.name, color: p?.color };
-  }, [activeProfile]);
+  }, [activeProfile, profilesTick, showSettings]);
 
   const titles = useMemo(() => [...movies, ...folders], [movies, folders]);
   const syncWith = useNetworkLibrary(
@@ -931,7 +938,7 @@ export default function App() {
         setWatchedTick((t) => t + 1);
       },
     },
-    [progresses, watchedTick, watchHistory, userLists],
+    [progresses, watchedTick, watchHistory, userLists, activeProfileInfo.avatar],
   );
 
   // Dynamic Hero Banner

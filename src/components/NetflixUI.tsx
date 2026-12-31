@@ -1412,12 +1412,7 @@ function VideoCardImpl({
                       !video.isFolder && video.duration != null && video.duration > 0 && (
                         <span>{formatDurationShort(video.duration)}</span>
                       ),
-                      !useLocalOnly && reviewScore(tmdb) && (
-                        <span className="inline-flex items-center gap-1" title="Average user rating out of 10">
-                          <Star className="w-3 h-3 fill-current" aria-hidden />
-                          {reviewScore(tmdb)}
-                        </span>
-                      ),
+                      !useLocalOnly && reviewScore(tmdb) && <ReviewScore tmdb={tmdb} />,
                     ]}
                   />
                 </div>

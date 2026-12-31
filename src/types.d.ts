@@ -207,6 +207,7 @@ declare global {
       selectFile: () => Promise<string | null>;
       cacheProfileImage: () => Promise<string | null>;
       pickProfileImage: () => Promise<string | null>;
+      readProfileImage: (fileUrl: string) => Promise<string | null>;
       saveProfileImage: (dataUrl: string) => Promise<string | null>;
       artworkDownload: (url: string) => Promise<{ ok: true; bytes: Uint8Array; type: string } | { ok: false; error: string }>;
       artworkSave: (bytes: Uint8Array) => Promise<string | null>;

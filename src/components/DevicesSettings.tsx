@@ -272,7 +272,7 @@ export function DevicesSettings({ onSyncNow }: { onSyncNow?: (peerId: string) =>
               <button type="button" className={BTN_GHOST} onClick={() => setRemoving({ kind: 'pc', id: p.id, name: p.name })}>Remove</button>
             </div>
           </Row>
-          <Row title="Sync profiles" description="Resume points, watched marks, history, lists and Letterboxd data. Never settings or passwords.">
+          <Row title="Sync profiles" description="Profile pictures, resume points, watched marks, history, lists and Letterboxd data. Never settings or passwords.">
             <Toggle checked={p.sync} onChange={(v) => run('setPeer', p.id, { sync: v })} />
           </Row>
           <Row title="Show its titles here" description="Titles you already have on this PC aren't repeated.">

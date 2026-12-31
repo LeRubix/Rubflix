@@ -1,4 +1,5 @@
 import { generateLocalAvatar } from './avatar';
+import { AVATAR_PAGES } from './avatarOptions';
 import { getLetterboxd, removeLetterboxd, restoreLetterboxd } from './letterboxd';
 import { DEFAULT_PROFILES, type Profile } from './profiles';
 import { loadLastWatched } from './seriesResume';
@@ -25,7 +26,6 @@ interface SentProfile {
   sid: string;
   name: string;
   color: string;
-  avatar: string;
   records: Records;
 }
 export interface SyncPayload {
@@ -49,6 +49,37 @@ const readJson = <T,>(key: string, fallback: T): T => {
 const loadProfiles = () => readJson<Profile[]>('netflix_profiles', DEFAULT_PROFILES);
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+const isBuiltInAvatar = (v: unknown): v is string => typeof v === 'string' && AVATAR_PAGES.some((p) => p.avatars.includes(v));
+const isPhoto = (v: unknown): v is string => typeof v === 'string' && v.length < 3_000_000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(v);
+
+/** This PC's profile photos, as { file URL: data URL }. */
+let photos = new Map<string, string>();
+
+/** Reads the photos in use. Call right before building, receiving or finishing a sync. */
+export async function readPhotos() {
+  const next = new Map<string, string>();
+  for (const { avatar } of loadProfiles()) {
+    if (!avatar?.startsWith('file:')) continue;
+    const data = await window.electronAPI?.readProfileImage?.(avatar);
+    if (data) next.set(avatar, data);
+  }
+  photos = next;
+}
+
+/** Moves photos a sync just brought in from the profile list to files. */
+export async function storePhotos() {
+  for (const { avatar } of loadProfiles()) {
+    if (!avatar?.startsWith('data:image/jpeg')) continue;
+    const file = await window.electronAPI?.saveProfileImage?.(avatar);
+    if (file) saveProfiles(loadProfiles().map((p) => (p.avatar === avatar ? { ...p, avatar: file } : p)));
+  }
+}
+
+function saveProfiles(profiles: Profile[]) {
+  localStorage.setItem('netflix_profiles', JSON.stringify(profiles));
+  window.dispatchEvent(new Event('kudflix-profiles-changed'));
+}
 
 type ResumePoint = { t: number; at: number };
 
@@ -80,6 +111,9 @@ function exportRecords(profileId: string, index: TitleIndex): Records {
   }
   const letterboxd = getLetterboxd(profileId);
   if (letterboxd) out.set('b', letterboxd);
+  const avatar = loadProfiles().find((p) => p.id === profileId)?.avatar;
+  const picture = isBuiltInAvatar(avatar) || isPhoto(avatar) ? avatar : photos.get(avatar ?? '');
+  if (picture) out.set('a', picture);
   return Object.fromEntries(out);
 }
 
@@ -167,6 +201,12 @@ function applyRecords(profileId: string, before: Records, after: Records, index:
     saveLists(profileId, [...byId.values()]);
   }
 
+  // Missing means the photo couldn't be read on one side, so it's never a reason to remove one.
+  if (changed.includes('a') && (isBuiltInAvatar(after.a) || isPhoto(after.a))) {
+    const avatar = after.a;
+    saveProfiles(loadProfiles().map((p) => (p.id === profileId ? { ...p, avatar } : p)));
+  }
+
   if (changed.includes('b')) {
     if (after.b === undefined) removeLetterboxd(profileId);
     else restoreLetterboxd(profileId, after.b);
@@ -198,11 +238,9 @@ function createProfile(p: SentProfile): string {
   let id = Date.now();
   while (profiles.some((x) => x.id === String(id))) id++;
   const name = String(p.name).trim().slice(0, 40) || 'Profile';
-  // A photo is a file on the other PC, so those profiles start with a drawn avatar.
-  const avatar = /^\.\/avatars\/[\w-]+\.svg$/.test(p.avatar) ? p.avatar : generateLocalAvatar(name);
+  const avatar = isBuiltInAvatar(p.records.a) || isPhoto(p.records.a) ? p.records.a : generateLocalAvatar(name);
   const color = /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0071eb';
-  localStorage.setItem('netflix_profiles', JSON.stringify([...profiles, { id: String(id), name, color, avatar }]));
-  window.dispatchEvent(new Event('kudflix-profiles-changed'));
+  saveProfiles([...profiles, { id: String(id), name, color, avatar }]);
   return String(id);
 }
 
@@ -214,7 +252,7 @@ function heldBack(profileId: string, records: Records, index: TitleIndex): strin
   return Object.keys(records).filter((k) => titleOf(k) !== null && !(k in here) && !known(index)(titleOf(k)!));
 }
 const known = (index: TitleIndex) => (key: string) => index.pathsOf(key).length > 0;
-const summary = (p: Profile) => ({ name: p.name, color: p.color, avatar: p.avatar });
+const summary = (p: Profile) => ({ name: p.name, color: p.color });
 
 /** What this PC sends, and which local profile each entry is. */
 export function buildSyncPayload(base: SyncBase | null, index: TitleIndex): { payload: SyncPayload; links: Map<string, string> } {
@@ -271,7 +309,7 @@ export function receiveSync(raw: unknown, base: SyncBase | null, index: TitleInd
     const records = mergeRecords(sameBase && link ? link.records : {}, mine, p.records);
     applyRecords(local, before, records, index);
     next.profiles[p.sid] = { local, records, held: heldBack(local, records, index) };
-    reply.profiles.push({ sid: p.sid, name: p.name, color: p.color, avatar: p.avatar, records });
+    reply.profiles.push({ sid: p.sid, name: p.name, color: p.color, records });
   }
   for (const profile of loadProfiles()) {
     if (used.has(profile.id)) continue;

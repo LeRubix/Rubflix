@@ -7,6 +7,7 @@
  *   l|<list id>     list { name, kind, order }
  *   i|<list id>|<title>   title in a list
  *   b               Letterboxd import
+ *   a               avatar: a built-in one's path, or a photo as a data URL
  *
  * Each side is compared with what both had after the last sync (`base`), which is
  * what tells "deleted here" from "never had it there".
@@ -46,6 +47,8 @@ function resolveConflict(key: string, mine: unknown, theirs: unknown): unknown {
       return later('watchedAt', (v) => Date.parse(String(v)));
     case 'b':
       return later('importedAt', (v) => Date.parse(String(v)));
+    case 'a': // a photo beats a built-in picture
+      return String(theirs).startsWith('data:') && !String(mine).startsWith('data:') ? theirs : mine;
     default:
       return mine;
   }

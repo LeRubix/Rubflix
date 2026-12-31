@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LocalFile } from '../components/NetflixUI';
-import { buildSyncPayload, finishSync, receiveSync } from '../utils/deviceSync';
+import { buildSyncPayload, finishSync, readPhotos, receiveSync, storePhotos } from '../utils/deviceSync';
 import { artFor, describeLibrary, toRemoteFile } from '../utils/networkLibrary';
 import { buildTitleIndex } from '../utils/titleKey';
 
@@ -131,10 +131,13 @@ export function useNetworkLibrary(status: NetworkStatus | null, library: Library
       if (!peer.initiates) return await networkCall('nudge', peerId);
       await exclusive(async () => {
         const base = await loadBase(peerId);
+        await readPhotos();
         const { payload, links } = buildSyncPayload(base, index());
         const reply = await networkCall<unknown>('sync', peerId, payload);
+        await readPhotos();
         const next = finishSync(payload, links, reply, base, index());
         await saveBase(peerId, next);
+        await storePhotos();
         appliedAt.current = Date.now();
         ref.current.onSynced();
         await networkCall('setPeer', peerId, { synced: Date.now(), syncError: null });
@@ -159,8 +162,10 @@ export function useNetworkLibrary(status: NetworkStatus | null, library: Library
           const { peerId, data } = payload as { peerId: string; data: unknown };
           return exclusive(async () => {
             const base = await loadBase(peerId);
+            await readPhotos();
             const { reply, next } = receiveSync(data, base, index());
             await saveBase(peerId, next);
+            await storePhotos();
             appliedAt.current = Date.now();
             ref.current.onSynced();
             void networkCall('setPeer', peerId, { synced: Date.now(), syncError: null });
